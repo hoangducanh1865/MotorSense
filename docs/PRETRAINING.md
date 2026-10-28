@@ -4,24 +4,24 @@ MotorSense pretrains a video encoder by aligning short egocentric clips with the
 the same time span. No labels are used.
 
 ```text
-video clip (T frames) ── video tower ──► T' tokens ─┐
-                                                    ├─ InfoNCE (video ↔ EMG)
-EMG, both arms, window + 1 s context ── EMG tower ──► T' tokens ─┘
-                                                    ┌─ InfoNCE (video ↔ IMU)
-IMU, both arms, window + 1 s context ── IMU tower ──► T' tokens ─┘
+video clip (T frames) ── video encoder ──► T' tokens ─┐
+                                                      ├─ CLIP loss (video ↔ EMG)
+EMG, both arms, window + 1 s context ── EMG encoder ──► T' tokens ─┘
+                                                      ┌─ CLIP loss (video ↔ IMU)
+IMU, both arms, window + 1 s context ── IMU encoder ──► T' tokens ─┘
 ```
 
-* **Video tower.** Hiera-B 16×224 initialised from MAE on Kinetics-400 (`hiera_b16_emg_imu.yaml`), or a frame-wise
+* **Video encoder.** Hiera-B 16×224 initialised from MAE on Kinetics-400 (`hiera_b16_emg_imu.yaml`), or a frame-wise
   ResNet-50 initialised from ImageNet (`resnet50_f3_emg_imu.yaml`). There is no temporal pooling: Hiera keeps its 8
   temporal tokens (16 frames, tubelet 2), averaged over space only; ResNet-50 keeps one token per frame. Each token
   is linearly projected to 1024-d.
-* **EMG and IMU towers** (`motorsense/pretrain/signal_temporal.py`), trained from scratch. Each is two strided 1-D
-  convolutions from 500 Hz down to 50 Hz, residual depthwise temporal blocks, a 2-layer bidirectional LSTM over the
-  window plus 1 s of context on each side, and a linear readout at the time of each video token, projected to
-  1024-d. The EMG tower takes the 16 EMG channels of both arms, the IMU tower the 12 IMU channels.
-* **Loss.** The tokens of a clip are L2-normalised and concatenated (so a clip is matched as a whole sequence,
-  not a pooled vector) and compared with a fixed temperature τ = 0.01. The loss is the mean of the symmetric
-  video↔EMG and video↔IMU InfoNCE losses over the global batch (features are all-gathered across GPUs).
+* **EMG and IMU encoders** (`motorsense/pretrain/signal_temporal.py`), trained from scratch. Each reads the window
+  plus 1 s of context on each side and outputs one 1024-d token at the time of each video token. The EMG encoder
+  takes the 16 EMG channels of both arms, the IMU encoder the 12 IMU channels.
+* **Loss.** A CLIP-style contrastive objective: the tokens of a clip are L2-normalised and concatenated (so a clip
+  is matched as a whole sequence, not a pooled vector), matching video and signal windows in the batch are pulled
+  together and all other pairs pushed apart, with a fixed temperature τ = 0.01. The video↔EMG and video↔IMU CLIP
+  losses are averaged over the global batch (features are all-gathered across GPUs).
 * **Sampling.** Window lengths are drawn from 1–4.5 s (0.25 s grid), 16 or 3 frames spread over the window. Each
   global batch is filled from one recording with non-overlapping windows, topped up from further recordings drawn in
   proportion to their usable signal time. Windows are kept only if the EMG of at least one arm passes the timing,
@@ -34,7 +34,7 @@ IMU, both arms, window + 1 s context ── IMU tower ──► T' tokens ─┘
 | Global batch | 328 (82 × 4 GPUs) | 512 (256 × 2 GPUs) |
 | Steps per epoch | 157 | 101 |
 | Epochs | 180 (3 warm-up, cosine) | 180 (3 warm-up, cosine) |
-| LR: video backbone / video projection / EMG, IMU towers | 5e-5 / 3e-4 / 3e-4 | 5e-5 / 3e-4 / 3e-4 |
+| LR: video backbone / video projection / EMG, IMU encoders | 5e-5 / 3e-4 / 3e-4 | 5e-5 / 3e-4 / 3e-4 |
 | Weight decay | 0.01 | 0.01 |
 | Hardware used | 4 × H200 (141 GB), bf16 | 2 × H200, bf16 |
 | Released checkpoint | epoch 150 | epoch 140 |

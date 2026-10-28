@@ -31,8 +31,8 @@ checkpoints, and the fine-tuning code for every downstream result in the paper.
 
 * **Data:** 370 recordings, 70.4 hours of video with synchronised 8-channel EMG + 6-axis IMU on both forearms,
   5,209 annotated action segments and 4,700 per-hand contact intervals. [Details](#the-motorsense-dataset).
-* **Pretraining:** Hiera-B or ResNet-50 video tower, temporal conv + BiLSTM EMG and IMU towers, symmetric InfoNCE
-  between per-time-step tokens, no labels. See [docs/PRETRAINING.md](docs/PRETRAINING.md).
+* **Pretraining:** a Hiera-B or ResNet-50 video encoder aligned with EMG and IMU encoders by a CLIP-style
+  contrastive objective over per-time-step tokens, no labels. See [docs/PRETRAINING.md](docs/PRETRAINING.md).
 * **Downstream:** action recognition (MotorSense, EPIC-KITCHENS-100, Something-Something v2, Ego-Exo4D keystep),
   3D hand reconstruction (ARCTIC, H2O, HOT3D) and MotorSense hand contact. See [docs/FINETUNING.md](docs/FINETUNING.md).
 
@@ -112,7 +112,7 @@ Every column is described in [docs/DATA.md](docs/DATA.md).
 ## Checkpoints
 
 Both checkpoints are the video↔EMG/IMU contrastive pretraining on all 370 MotorSense recordings (video and
-signals only, no labels). Each file holds the full model (video tower, EMG tower, IMU tower), the epoch and the
+signals only, no labels). Each file holds the full model (video, EMG and IMU encoders), the epoch and the
 released config; the fine-tuning scripts use only the video backbone.
 
 | | `motorsense_hiera_b16_ep150.pt` | `motorsense_resnet50_f3_ep140.pt` |
@@ -122,9 +122,8 @@ released config; the fine-tuning scripts use only the video backbone.
 | Initialisation | Hiera MAE, Kinetics-400 | torchvision `IMAGENET1K_V2` |
 | Video input | 16 frames, 224², over a 1–4.5 s window | 3 frames, 224², over a 1–4.5 s window |
 | Video tokens | 8 temporal tokens (space-pooled) | 1 token per frame |
-| Signal towers (included) | temporal conv + BiLSTM: EMG 1.34 M, IMU 1.14 M params; both arms | same |
 | Projection / embedding | linear to 1024-d (video tower total 51.6 M) | linear to 1024-d (video tower total 25.7 M) |
-| Objective | symmetric InfoNCE video↔EMG + video↔IMU, τ = 0.01 | same |
+| Objective | CLIP-style contrastive alignment, video↔EMG and video↔IMU, τ = 0.01 | same |
 | Global contrastive batch | 328 (4 × H200) | 512 (2 × H200) |
 | Epoch | 150 of 180 | 140 of 180 |
 | Config | [`hiera_b16_emg_imu.yaml`](configs/pretrain/hiera_b16_emg_imu.yaml) | [`resnet50_f3_emg_imu.yaml`](configs/pretrain/resnet50_f3_emg_imu.yaml) |
@@ -188,7 +187,7 @@ torchrun --nproc_per_node=4 finetune/benchmarks/run.py --dataset epic --mode fro
 motorsense/
   pretrain/data.py             recordings, window sampling, EMG QA, same-recording batch sampler
   pretrain/models.py           Hiera-B / ResNet-50 video towers, contrastive model
-  pretrain/signal_temporal.py  EMG and IMU towers
+  pretrain/signal_temporal.py  EMG and IMU encoders
   pretrain/train.py            DDP training loop
   video_transforms.py, utils.py
 configs/pretrain/              the two pretraining configurations
@@ -224,5 +223,4 @@ apply to the derived checkpoints.
 ## Acknowledgements
 
 The video backbones and fine-tuning recipes build on [Hiera](https://github.com/facebookresearch/hiera) and
-torchvision; the EMG/IMU towers follow the temporal-conv + recurrent design of
-[emg2pose](https://github.com/facebookresearch/emg2pose); the contact crops follow HACO.
+torchvision; the contrastive objective follows [CLIP](https://github.com/openai/CLIP); the contact crops follow HACO.
