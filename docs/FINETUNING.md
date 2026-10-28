@@ -10,6 +10,7 @@ baselines built in. No fine-tuned weights are saved unless `--save_ckpt` is pass
 | MotorSense action recognition | `finetune/action/train.py` | Hiera-B | MotorSense actions |
 | MotorSense hand contact | `finetune/contact/train_contact.py` | ResNet-50 | MotorSense contacts |
 | EPIC-KITCHENS-100, Something-Something v2, Ego-Exo4D keystep | `finetune/benchmarks/run.py` | Hiera-B | public datasets |
+| 3D hand reconstruction on ARCTIC, H2O, HOT3D | `finetune/hand_recon/` (patch on ARCTIC) | ResNet-50 | EgoForce release of the three datasets |
 
 ## MotorSense action recognition
 
@@ -78,6 +79,36 @@ torchrun --nproc_per_node=4 finetune/benchmarks/run.py --dataset egoexo --mode e
 Selection metric: action top-1 for EPIC; top-1 for SSv2 and Ego-Exo4D keystep (single-label; the loaders copy the
 label into both heads, so these are reported as `verb_top1`). A preempted run resumes from `<out>/resume.pt`.
 
+## 3D hand reconstruction (ARCTIC, H2O, HOT3D)
+
+Hand-only ArcticNet-SF ([ARCTIC](https://github.com/zc-alexfan/arctic)'s single-frame model with the object branch
+removed) regresses MANO pose, shape and camera translation for both hands from one egocentric frame. Its ResNet-50
+backbone starts from ImageNet (baseline) or from the MotorSense ResNet-50 (`video_tower.backbone.*`). Each dataset is
+trained and evaluated on its own, with the egocentric data and evaluation splits of
+[EgoForce](https://huggingface.co/datasets/chris10/EgoForce): ARCTIC view 0 (val), H2O cam 4 (test), HOT3D (val).
+
+The ARCTIC and EgoForce code is not copied into this repository (non-commercial licences): `setup.sh` clones both at
+pinned commits and applies `arctic_sf_hands.patch` (new method `arctic_sf_hands`, EgoForce data loaders,
+`--backbone_init imagenet|motorsense|scratch`, multi-GPU DDP, per-epoch `last.ckpt`).
+
+```bash
+bash finetune/hand_recon/setup.sh                                    # clone + patch; prints MANO instructions
+# environment: EgoForce's scripts/install.sh, then
+pip install pytorch_lightning==2.0.0 comet_ml==3.32.8 loguru scikit-image
+python finetune/hand_recon/download_egoforce.py --datasets h2o       # also: arctic hot3d
+python scripts/download_motorsense.py --only checkpoints
+
+bash finetune/hand_recon/train.sh h2o motorsense                     # MotorSense ResNet-50
+bash finetune/hand_recon/train.sh h2o imagenet                       # baseline
+GPUS=4 bash finetune/hand_recon/train.sh arctic motorsense           # global batch 64 split over 4 GPUs
+bash finetune/hand_recon/eval.sh h2o motorsense last
+```
+
+Recipe: ARCTIC's egocentric (p2) setup and optimiser (Adam, lr 1e-5, 100 epochs, batch 64), losses on MANO
+parameters, 3D / 2D joints and the relative translation of the two hands. Metrics: MPJPE after root alignment
+(`mpjpe/ra/h`) and in camera coordinates without root alignment (`mpjpe/cam/h`, A-MPJPE), in mm. MANO has to be
+downloaded separately (registration required).
+
 ## Reference results
 
 Produced with this code and the released checkpoints (MotorSense rows) or the K400-MAE initialisation, best
@@ -97,6 +128,12 @@ validation epoch, top-1 %. Action and benchmark rows are single runs; contact is
 | Task | Metric | Scratch | ImageNet | MotorSense |
 |---|---|---:|---:|---:|
 | MotorSense hand contact (vertex) | `iou_all` | 23.43 | 59.80 | 64.76 |
+
+| 3D hand reconstruction (MPJPE / A-MPJPE, mm ↓) | ImageNet | MotorSense |
+|---|---:|---:|
+| H2O (cam 4, test) | 24.28 / 51.20 | **20.01 / 43.41** |
+| ARCTIC (view 0, val) | in progress | in progress |
+| HOT3D (val) | in progress | in progress |
 
 The MotorSense pretraining saw the video and EMG (not the labels) of every MotorSense recording, including the
 validation recordings of the action and contact tasks.

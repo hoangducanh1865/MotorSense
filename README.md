@@ -15,19 +15,14 @@ NeurIPS 2026
 </div>
 
 <table>
-<tr>
-<td width="33%"><img src="assets/clip_aria_gen1.gif" width="100%"></td>
-<td width="33%"><img src="assets/clip_aria_gen2.gif" width="100%"></td>
-<td width="33%"><img src="assets/clip_smartphone.gif" width="100%"></td>
-</tr>
-<tr>
-<td align="center"><sub>Project Aria Gen 1</sub></td>
-<td align="center"><sub>Project Aria Gen 2</sub></td>
-<td align="center"><sub>Head-mounted smartphone</sub></td>
-</tr>
+<tr><td colspan="4" align="center"><b>Project Aria Gen 1</b></td></tr>
+<tr><td width="25%"><img src="assets/clips/g1_cut_bread.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_cut_cucumber.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_open_can.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_wash_ladle.gif" width="100%"></td></tr>
+<tr><td colspan="4" align="center"><b>Project Aria Gen 2</b></td></tr>
+<tr><td width="25%"><img src="assets/clips/g2_mix_pasta.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_open_package.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_pour_mixture.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_remove_skin.gif" width="100%"></td></tr>
+<tr><td colspan="4" align="center"><b>Head-mounted smartphone</b></td></tr>
+<tr><td width="25%"><img src="assets/clips/sp_cut_pepper.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_mix_dough.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_close_container.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_rip_tape.gif" width="100%"></td></tr>
 </table>
-<p align="center"><sub>Each clip: egocentric video next to the 8-channel forearm EMG of the left (blue) and right
-(red) arm and the gyroscope magnitude, on the shared clock; the black line marks the current frame.</sub></p>
+<p align="center"><sub>Egocentric video with the 8-channel surface EMG of the left and right forearm (channels 1–8 around the armband), on one shared clock; the EMG scrolls with the video and ends at the current frame.</sub></p>
 
 MotorSense is a dataset of **egocentric video paired with bimanual forearm surface EMG and IMU**, and a recipe for
 pretraining video encoders by aligning what the camera sees with what the forearm muscles do. This repository
@@ -38,8 +33,8 @@ checkpoints, and the fine-tuning code for every downstream result in the paper.
   5,209 annotated action segments and 4,700 per-hand contact intervals. [Details](#the-motorsense-dataset).
 * **Pretraining:** Hiera-B or ResNet-50 video tower, temporal conv + BiLSTM EMG and IMU towers, symmetric InfoNCE
   between per-time-step tokens, no labels. See [docs/PRETRAINING.md](docs/PRETRAINING.md).
-* **Downstream:** MotorSense action recognition and hand contact, EPIC-KITCHENS-100, Something-Something v2 and
-  Ego-Exo4D keystep recognition. See [docs/FINETUNING.md](docs/FINETUNING.md).
+* **Downstream:** action recognition (MotorSense, EPIC-KITCHENS-100, Something-Something v2, Ego-Exo4D keystep),
+  3D hand reconstruction (ARCTIC, H2O, HOT3D) and MotorSense hand contact. See [docs/FINETUNING.md](docs/FINETUNING.md).
 
 ## The MotorSense dataset
 
@@ -133,7 +128,7 @@ released config; the fine-tuning scripts use only the video backbone.
 | Global contrastive batch | 328 (4 × H200) | 512 (2 × H200) |
 | Epoch | 150 of 180 | 140 of 180 |
 | Config | [`hiera_b16_emg_imu.yaml`](configs/pretrain/hiera_b16_emg_imu.yaml) | [`resnet50_f3_emg_imu.yaml`](configs/pretrain/resnet50_f3_emg_imu.yaml) |
-| Use it for | action recognition (MotorSense, EPIC-KITCHENS-100, SSv2, Ego-Exo4D) | hand contact |
+| Use it for | action recognition (MotorSense, EPIC-KITCHENS-100, SSv2, Ego-Exo4D) | 3D hand reconstruction (ARCTIC, H2O, HOT3D), hand contact |
 
 Reference results with these checkpoints vs. their starting weights (top-1 %, best validation epoch; full table and
 recipes in [docs/FINETUNING.md](docs/FINETUNING.md)):
@@ -145,6 +140,7 @@ recipes in [docs/FINETUNING.md](docs/FINETUNING.md)):
 | Something-Something v2 | top-1 | 67.57 / 29.17 | **67.76 / 33.31** |
 | Ego-Exo4D keystep | top-1 | 45.82 / 17.72 | **50.85 / 35.62** |
 | MotorSense hand contact | vertex IoU (`iou_all`) | 59.80 (ImageNet) | **64.76** |
+| H2O 3D hands | MPJPE / A-MPJPE (mm ↓) | 24.28 / 51.20 (ImageNet) | **20.01 / 43.41** |
 
 Loading a checkpoint and the state-dict layout: [docs/CHECKPOINTS.md](docs/CHECKPOINTS.md).
 
@@ -173,6 +169,10 @@ python finetune/action/train.py --init k400_mae --run_name v_k400mae
 # MotorSense hand contact
 python finetune/contact/train_contact.py --init motorsense --ckpt checkpoints/motorsense_resnet50_f3_ep140.pt --run_name ms_s0
 
+# 3D hand reconstruction (hand-only ArcticNet-SF; also arctic | hot3d, and imagenet for the baseline)
+bash finetune/hand_recon/setup.sh && python finetune/hand_recon/download_egoforce.py --datasets h2o
+bash finetune/hand_recon/train.sh h2o motorsense
+
 # EPIC-KITCHENS-100 (also --dataset ssv2 | egoexo; --mode e2e | frozen)
 torchrun --nproc_per_node=4 finetune/benchmarks/run.py --dataset epic --mode frozen \
     --data_root <EPIC frames> --annotations <epic-kitchens-100-annotations> \
@@ -195,6 +195,7 @@ configs/pretrain/              the two pretraining configurations
 finetune/action/               MotorSense verb/noun recognition (Hiera-B)
 finetune/contact/              MotorSense per-vertex hand contact (ResNet-50) + reference hand mesh
 finetune/benchmarks/           EPIC-KITCHENS-100, SSv2, Ego-Exo4D keystep (Hiera-B)
+finetune/hand_recon/           3D hand reconstruction on ARCTIC / H2O / HOT3D (ResNet-50; patch on the ARCTIC code)
 scripts/                       dataset download, Slurm examples, fine-tuning reproduction
 tools/                         checkpoint export
 docs/                          data, pretraining, fine-tuning, checkpoints
@@ -203,7 +204,9 @@ assets/                        README figures
 
 ## License
 
-Code: see [LICENSE](LICENSE). Dataset: `<DATA LICENSE>`. The Hiera-B checkpoint is fine-tuned from Meta's Hiera MAE
+Code: see [LICENSE](LICENSE). `finetune/hand_recon/` patches the [ARCTIC](https://github.com/zc-alexfan/arctic) and
+uses the [EgoForce](https://github.com/dfki-av/EgoForce) code, which `setup.sh` downloads under their own
+(non-commercial) licences; MANO must be obtained separately. Dataset: `<DATA LICENSE>`. The Hiera-B checkpoint is fine-tuned from Meta's Hiera MAE
 Kinetics-400 weights (CC BY-NC 4.0), and the ResNet-50 checkpoint from torchvision's ImageNet weights; their terms
 apply to the derived checkpoints.
 

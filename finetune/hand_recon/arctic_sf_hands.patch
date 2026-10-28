@@ -1,0 +1,1044 @@
+diff --git a/.gitignore b/.gitignore
+index decdd86..a02ec64 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,3 +1,5 @@
+ .DS_Store
+ __pycache__
+ /data
++logs/
++data/body_models/mano
+diff --git a/common/abstract_pl.py b/common/abstract_pl.py
+index a09eca1..df7a08e 100644
+--- a/common/abstract_pl.py
++++ b/common/abstract_pl.py
+@@ -150,7 +150,7 @@ class AbstractPL(pl.LightningModule):
+     def configure_optimizers(self):
+         optimizer = torch.optim.Adam(self.parameters(), lr=self.args.lr)
+         scheduler = optim.lr_scheduler.MultiStepLR(
+-            optimizer, self.args.lr_dec_epoch, gamma=self.args.lr_decay, verbose=True
++            optimizer, self.args.lr_dec_epoch, gamma=self.args.lr_decay
+         )
+         return [optimizer], [scheduler]
+ 
+diff --git a/scripts_method/evaluate_hands.py b/scripts_method/evaluate_hands.py
+new file mode 100644
+index 0000000..bac3135
+--- /dev/null
++++ b/scripts_method/evaluate_hands.py
+@@ -0,0 +1,84 @@
++"""
++Evaluate an arctic_sf_hands checkpoint on the EgoForce evaluation split of a dataset
++(ARCTIC val / H2O test / HOT3D val, the splits EgoForce's save_predictions.py uses).
++
++Writes per-frame metrics (CSV) and their means (JSON) next to the checkpoint's experiment.
++"""
++import json
++import os.path as op
++import sys
++
++import numpy as np
++import torch
++from loguru import logger
++from torch.utils.data import DataLoader
++from tqdm import tqdm
++
++sys.path.append(".")
++
++import src.factory as factory
++from src.datasets.egoforce_dataset import EVAL_SPLIT, EgoForceHandDataset
++from src.utils.const import args
++
++
++@torch.no_grad()
++def main(args):
++    assert args.method == "arctic_sf_hands"
++    assert args.load_ckpt != "", "pass --load_ckpt"
++    wrapper = factory.fetch_model(args).cuda()
++    ckpt = torch.load(args.load_ckpt, map_location="cpu")
++    wrapper.load_state_dict(ckpt["state_dict"])
++    wrapper.eval()
++    logger.info(f"Loaded {args.load_ckpt} (epoch {ckpt.get('epoch')})")
++
++    split = args.eval_on if args.eval_on not in ["", None] else "eval"
++    dataset = EgoForceHandDataset(args, split)
++    loader = DataLoader(
++        dataset,
++        batch_size=args.test_batch_size,
++        shuffle=False,
++        num_workers=args.num_workers,
++    )
++
++    per_frame = {}
++    imgnames = []
++    for inputs, targets, meta_info in tqdm(loader):
++        inputs = {k: v.cuda() for k, v in inputs.items()}
++        targets = {k: v.cuda() if torch.is_tensor(v) else v for k, v in targets.items()}
++        meta_info = {
++            k: v.cuda() if torch.is_tensor(v) else v for k, v in meta_info.items()
++        }
++        out, _ = wrapper.forward(inputs, targets, meta_info, "test")
++        imgnames += list(out["imgname"])
++        for k, v in out.items():
++            if k.startswith("metric."):
++                per_frame.setdefault(k, []).append(np.asarray(v).reshape(-1))
++
++    per_frame = {k: np.concatenate(v) for k, v in per_frame.items()}
++    summary = {k.replace("metric.", ""): float(np.nanmean(v)) for k, v in per_frame.items()}
++    summary.update(
++        {
++            "dataset": args.ego_dataset,
++            "split": dataset.ego_split,
++            "num_frames": len(imgnames),
++            "num_valid_r": int(np.isfinite(per_frame["metric.mpjpe/cam/r"]).sum()),
++            "num_valid_l": int(np.isfinite(per_frame["metric.mpjpe/cam/l"]).sum()),
++            "ckpt": op.abspath(args.load_ckpt),
++            "epoch": ckpt.get("epoch"),
++        }
++    )
++
++    out_dir = op.dirname(op.dirname(op.abspath(args.load_ckpt)))
++    tag = f"eval_{args.ego_dataset}_{dataset.ego_split}_{op.basename(args.load_ckpt).replace('.ckpt', '')}"
++    with open(op.join(out_dir, f"{tag}.json"), "w") as f:
++        json.dump(summary, f, indent=2)
++    keys = sorted(per_frame.keys())
++    with open(op.join(out_dir, f"{tag}_per_frame.csv"), "w") as f:
++        f.write("imgname," + ",".join(k.replace("metric.", "") for k in keys) + "\n")
++        for i, name in enumerate(imgnames):
++            f.write(name + "," + ",".join(f"{per_frame[k][i]:.3f}" for k in keys) + "\n")
++    logger.info(json.dumps(summary, indent=2))
++
++
++if __name__ == "__main__":
++    main(args)
+diff --git a/scripts_method/train.py b/scripts_method/train.py
+index 6084c2f..e798a65 100644
+--- a/scripts_method/train.py
++++ b/scripts_method/train.py
+@@ -27,7 +27,8 @@ def main(args):
+         wrapper.load_state_dict(ckpt["state_dict"])
+         logger.info(f"Loaded weights from {args.load_ckpt}")
+ 
+-    wrapper.model.arti_head.object_tensors.to(device)
++    if hasattr(wrapper.model, "arti_head"):
++        wrapper.model.arti_head.object_tensors.to(device)
+ 
+     ckpt_callback = ModelCheckpoint(
+         monitor="loss__val",
+@@ -35,20 +36,31 @@ def main(args):
+         save_top_k=5,
+         mode="min",
+         every_n_epochs=args.eval_every_epoch,
+-        save_last=True,
++        save_last=False,  # last.ckpt is written every epoch by last_callback
+         dirpath=op.join(args.log_dir, "checkpoints"),
+     )
+ 
+     pbar_cb = pl.callbacks.progress.TQDMProgressBar(refresh_rate=1)
+ 
+     model_summary_cb = ModelSummary(max_depth=3)
+-    callbacks = [ckpt_callback, pbar_cb, model_summary_cb]
++    # last.ckpt every epoch so preempted (scavenger) jobs lose at most one epoch
++    last_callback = ModelCheckpoint(
++        save_top_k=0,
++        save_last=True,
++        every_n_epochs=1,
++        dirpath=op.join(args.log_dir, "checkpoints"),
++    )
++    callbacks = [ckpt_callback, last_callback, pbar_cb, model_summary_cb]
+     trainer = pl.Trainer(
+         gradient_clip_val=args.grad_clip,
+         gradient_clip_algorithm="norm",
+         accumulate_grad_batches=args.acc_grad,
+-        devices=1,
++        devices=args.gpus,
++        num_nodes=1,
+         accelerator="gpu",
++        strategy="ddp" if args.gpus > 1 else "auto",
++        sync_batchnorm=args.gpus > 1,
++        use_distributed_sampler=False,  # train sampler set in factory; val stays unsharded
+         logger=None,
+         min_epochs=args.num_epoch,
+         max_epochs=args.num_epoch,
+diff --git a/src/callbacks/loss/loss_arctic_sf_hands.py b/src/callbacks/loss/loss_arctic_sf_hands.py
+new file mode 100644
+index 0000000..7c82c16
+--- /dev/null
++++ b/src/callbacks/loss/loss_arctic_sf_hands.py
+@@ -0,0 +1,61 @@
++import torch.nn as nn
++from pytorch3d.transforms.rotation_conversions import axis_angle_to_matrix
++
++from src.utils.loss_modules import hand_kp3d_loss, joints_loss, mano_loss, vector_loss
++
++l1_loss = nn.L1Loss(reduction="none")
++mse_loss = nn.MSELoss(reduction="none")
++
++
++def compute_loss(pred, gt, meta_info, args):
++    """The hand terms of loss_arctic_sf.compute_loss, with the same weights."""
++    right_valid = gt["right_valid"]
++    left_valid = gt["left_valid"]
++    joints_valid_r = gt["joints_valid_r"]
++    joints_valid_l = gt["joints_valid_l"]
++
++    loss_dict = {}
++    for s, valid, jts_valid in (
++        ("r", right_valid, joints_valid_r),
++        ("l", left_valid, joints_valid_l),
++    ):
++        gt_pose = axis_angle_to_matrix(gt[f"mano.pose.{s}"].reshape(-1, 3)).reshape(
++            -1, 16, 3, 3
++        )
++        loss_regr_pose, loss_regr_betas = mano_loss(
++            pred[f"mano.pose.{s}"],
++            pred[f"mano.beta.{s}"],
++            gt_pose,
++            gt[f"mano.beta.{s}"],
++            criterion=mse_loss,
++            is_valid=valid,
++        )
++        loss_keypoints = joints_loss(
++            pred[f"mano.j2d.norm.{s}"],
++            gt[f"mano.j2d.norm.{s}"],
++            criterion=mse_loss,
++            jts_valid=jts_valid,
++        )
++        loss_keypoints_3d = hand_kp3d_loss(
++            pred[f"mano.j3d.cam.{s}"], gt[f"mano.j3d.cam.{s}"], mse_loss, jts_valid
++        )
++        loss_cam_t = vector_loss(
++            pred[f"mano.cam_t.wp.{s}"], gt[f"mano.cam_t.wp.{s}"], mse_loss, valid
++        )
++        loss_cam_t += vector_loss(
++            pred[f"mano.cam_t.wp.init.{s}"], gt[f"mano.cam_t.wp.{s}"], mse_loss, valid
++        )
++        loss_dict[f"loss/mano/cam_t/{s}"] = (loss_cam_t, 1.0)
++        loss_dict[f"loss/mano/kp2d/{s}"] = (loss_keypoints, 5.0)
++        loss_dict[f"loss/mano/kp3d/{s}"] = (loss_keypoints_3d, 5.0)
++        loss_dict[f"loss/mano/pose/{s}"] = (loss_regr_pose, 10.0)
++        loss_dict[f"loss/mano/beta/{s}"] = (loss_regr_betas, 0.001)
++
++    loss_transl_l = vector_loss(
++        pred["mano.cam_t.wp.l"] - pred["mano.cam_t.wp.r"],
++        gt["mano.cam_t.wp.l"] - gt["mano.cam_t.wp.r"],
++        mse_loss,
++        right_valid * left_valid,
++    )
++    loss_dict["loss/mano/transl/l"] = (loss_transl_l, 1.0)
++    return loss_dict
+diff --git a/src/callbacks/process/process_hands.py b/src/callbacks/process/process_hands.py
+new file mode 100644
+index 0000000..30f3e5b
+--- /dev/null
++++ b/src/callbacks/process/process_hands.py
+@@ -0,0 +1,65 @@
++import torch
++
++import common.camera as camera
++import common.data_utils as data_utils
++
++
++def process_data(models, inputs, targets, meta_info, mode, args):
++    """
++    Hand-only counterpart of process_arctic.process_data.
++
++    ARCTIC recovers the GT camera translation by solving the 2D-3D correspondence of the
++    (augmented) object keypoints; here the same solver is applied per hand to the MANO joints,
++    so GT translations stay consistent with the rotation augmentation. Without augmentation
++    the solve recovers the annotated translation (2D targets are exact projections).
++    """
++    img_res = args.img_res
++    K = meta_info["intrinsics"]
++    avg_focal_length = (K[:, 0, 0] + K[:, 1, 1]) / 2.0
++
++    for s, layer in (("r", models["mano_r"]), ("l", models["mano_l"])):
++        gt_pose = targets[f"mano.pose.{s}"]
++        gt_betas = targets[f"mano.beta.{s}"]
++        gt_out = layer(
++            betas=gt_betas,
++            hand_pose=gt_pose[:, 3:],
++            global_orient=gt_pose[:, :3],
++            transl=None,
++        )
++        gt_joints_cano = gt_out.joints
++        gt_vertices_cano = gt_out.vertices
++
++        valid = targets[f"{'right' if s == 'r' else 'left'}_valid"].bool()
++        gt_kp2d = data_utils.unormalize_kp2d(targets[f"mano.j2d.norm.{s}"], img_res)
++        # invalid hands carry zeroed 2D (a singular system); give them a harmless default
++        gt_transl = torch.zeros_like(gt_joints_cano[:, 0])
++        gt_transl[:, 2] = 0.5
++        if valid.any():
++            gt_transl[valid] = camera.estimate_translation_k(
++                gt_joints_cano[valid],
++                gt_kp2d[valid],
++                K[valid].cpu().numpy(),
++                use_all_joints=True,
++                pad_2d=True,
++            )
++
++        if mode != "train":
++            # no augmentation: use the annotated translation exactly
++            gt_transl = torch.where(
++                valid[:, None],
++                targets[f"mano.j3d.full.{s}"][:, 0] - gt_joints_cano[:, 0],
++                gt_transl,
++            )
++        gt_joints = gt_joints_cano + gt_transl[:, None, :]
++        gt_vertices = gt_vertices_cano + gt_transl[:, None, :]
++        # cam_t is the translation added to the MANO output, as in MANOHead
++        gt_cam_t = gt_transl
++
++        targets[f"mano.cam_t.{s}"] = gt_cam_t
++        targets[f"mano.cam_t.wp.{s}"] = camera.perspective_to_weak_perspective_torch(
++            gt_cam_t, avg_focal_length, img_res
++        )
++        targets[f"mano.v3d.cam.{s}"] = gt_vertices
++        targets[f"mano.j3d.cam.{s}"] = gt_joints
++
++    return inputs, targets, meta_info
+diff --git a/src/datasets/egoforce_dataset.py b/src/datasets/egoforce_dataset.py
+new file mode 100644
+index 0000000..7a96de8
+--- /dev/null
++++ b/src/datasets/egoforce_dataset.py
+@@ -0,0 +1,258 @@
++"""
++ArcticNet-SF style dataset over the EgoForce-processed ARCTIC / H2O / HOT3D data.
++
++The raw samples are read with EgoForce's own loaders (tar shards + h5 annotations), and
++then go through the same egocentric preprocessing as ArcticDataset (p2 setup):
++the full frame is the crop, GT intrinsics are kept (use_gt_k, no scale augmentation),
++rotation + colour noise augmentation during training.
++
++EgoForce annotations are hand-only (MANO + forearm), so there are no object targets.
++GT camera-space joints are recomputed with ARCTIC's MANO layer from the camera-frame MANO
++parameters, and 2D targets are their pinhole projections (ARCTIC also keeps 2D/3D in
++undistorted space). HOT3D's fisheye624 images are converted to the same pinhole camera as
++EgoForce's conversion_mode="pinhole" (f=480, c=704, 1408x1408), but only the RGB image is
++warped and the remap is cached per calibration (EgoForce rebuilds it for every sample and
++image, ~2 s/sample, and edits the loader's cached annotation dict in place).
++"""
++import os
++import os.path as op
++import sys
++
++import cv2
++import numpy as np
++import torch
++from loguru import logger
++from torch.utils.data import Dataset
++from torchvision.transforms import Normalize
++
++import common.data_utils as data_utils
++import src.datasets.dataset_utils as dataset_utils
++from src.utils.mano_utils import build_mano_aa_fixed
++
++EGOFORCE_CODE = os.environ.get(
++    "EGOFORCE_CODE", "../EgoForce_code"
++)
++EGOFORCE_DATA = os.environ.get(
++    "EGOFORCE_DATA", "../EgoForce"
++)
++
++# split used by EgoForce's experiments/save_predictions.py for each benchmark
++EVAL_SPLIT = {"arctic": "val", "h2o": "test", "hot3d": "val"}
++
++
++def _import_egoforce():
++    if EGOFORCE_CODE not in sys.path:
++        sys.path.insert(0, EGOFORCE_CODE)
++    from easydict import EasyDict as edict
++
++    from datasets import ArcticLoader, H2OLoader, HOT3DLoader
++
++    cfg = edict()
++    cfg.POSE_3D = edict()
++    cfg.POSE_3D.ROT_6D = False  # axis-angle MANO params, as ARCTIC expects
++    return cfg, ArcticLoader, H2OLoader, HOT3DLoader
++
++
++HOT3D_PINHOLE_F = 480.0
++HOT3D_PINHOLE_C = 1408 // 2
++HOT3D_PINHOLE_SIZE = 1408
++
++
++def hot3d_pinhole_maps(src_cam):
++    """cv2.remap maps reproducing EgoForce's ToPinholeCamera warp (integer pixel grid,
++    bilinear, zero outside the 0.5 px source margin) for one fisheye624 calibration."""
++    from camera_models.to_pinhole_camera import (
++        make_project_from_src_cam,
++        make_unproject_pinhole,
++    )
++
++    n = HOT3D_PINHOLE_SIZE
++    xs = np.arange(n, dtype=np.float32)
++    X, Y = np.meshgrid(xs, xs)
++    uv = np.stack([X, Y], axis=-1)[None]
++    f = np.array([HOT3D_PINHOLE_F] * 2, dtype=np.float32)
++    c = np.array([HOT3D_PINHOLE_C] * 2, dtype=np.float32)
++    rays = make_unproject_pinhole(f, c)(uv)
++    uv_src = np.asarray(make_project_from_src_cam(src_cam)(rays))[0].astype(np.float32)
++    u, v = uv_src[..., 0], uv_src[..., 1]
++    Hs, Ws = src_cam.height, src_cam.width
++    valid = np.isfinite(u) & np.isfinite(v)
++    valid &= (u >= 0.5) & (u <= Ws - 1.5) & (v >= 0.5) & (v <= Hs - 1.5)
++    u = np.where(valid, u, -10.0).astype(np.float32)
++    v = np.where(valid, v, -10.0).astype(np.float32)
++    return u, v
++
++
++def build_egoforce_loader(name, split):
++    cfg, ArcticLoader, H2OLoader, HOT3DLoader = _import_egoforce()
++    if name == "arctic":
++        loader = ArcticLoader(op.join(EGOFORCE_DATA, "ARCTIC"), split, config=cfg, cam=0)
++    elif name == "h2o":
++        loader = H2OLoader(op.join(EGOFORCE_DATA, "H2O"), split, config=cfg, cam=4)
++    elif name == "hot3d":
++        # camera model is needed for the fisheye624 -> pinhole conversion, which
++        # EgoForceHandDataset does itself (see hot3d_pinhole_maps)
++        loader = HOT3DLoader(
++            op.join(EGOFORCE_DATA, "HOT3D"),
++            split,
++            get_camera=True,
++            conversion_mode="none",
++            config=cfg,
++        )
++    else:
++        assert False, f"Unknown EgoForce dataset {name}"
++    # hand segmentation masks are not used by ArcticNet; skip reading them
++    if hasattr(loader, "hand_masks"):
++        loader.hand_masks = None
++    return loader
++
++
++class EgoForceHandDataset(Dataset):
++    def __init__(self, args, split, seq=None):
++        self.args = args
++        self.split = split
++        self.ds_name = args.ego_dataset
++        self.aug_data = split.endswith("train")
++        self.normalize_img = Normalize(mean=args.img_norm_mean, std=args.img_norm_std)
++
++        # ARCTIC naming (train/val/minival/...) -> EgoForce split
++        short_split = split.replace("mini", "").replace("tiny", "").replace("small", "")
++        if short_split == "eval":
++            short_split = EVAL_SPLIT[self.ds_name]
++        self.ego_split = short_split
++        self.loader = build_egoforce_loader(self.ds_name, short_split)
++
++        indices = list(range(len(self.loader)))
++        self.indices = dataset_utils.downsample(indices, split)
++
++        self.mano = {
++            "right": build_mano_aa_fixed(is_rhand=True),
++            "left": build_mano_aa_fixed(is_rhand=False),
++        }
++        logger.info(
++            f"EgoForceHandDataset {self.ds_name}/{short_split} ({split}): {len(self.indices)} samples"
++        )
++
++    def __len__(self):
++        return len(self.indices)
++
++    def _hot3d_to_pinhole(self, data):
++        cam = data["camera_params"]
++        key = tuple(
++            np.round(
++                np.r_[cam["focal_length"], cam["principal_point"], cam["projection_params"]], 8
++            )
++        )
++        if not hasattr(self, "_pinhole_maps"):
++            self._pinhole_maps = {}  # per worker process
++        if key not in self._pinhole_maps:
++            self._pinhole_maps[key] = hot3d_pinhole_maps(data["extras"]["camera_model"])
++        mx, my = self._pinhole_maps[key]
++        return cv2.remap(
++            np.asarray(data["extras"]["rgb_np"]),
++            mx,
++            my,
++            interpolation=cv2.INTER_LINEAR,
++            borderMode=cv2.BORDER_CONSTANT,
++            borderValue=0,
++        )
++
++    @torch.no_grad()
++    def _gt_hand(self, hand_params, side):
++        hp = hand_params[side]
++        valid = bool(hp["valid_param"]) and bool(hp["visible"])
++        betas = np.asarray(hp["camera_betas"], dtype=np.float32).reshape(10)
++        orient = np.asarray(hp["camera_global_orient"], dtype=np.float32).reshape(3)
++        pose = np.asarray(hp["hand_pose"], dtype=np.float32).reshape(45)
++        transl = np.asarray(hp["camera_transl"], dtype=np.float32).reshape(3)
++        out = self.mano[side](
++            betas=torch.from_numpy(betas)[None],
++            global_orient=torch.from_numpy(orient)[None],
++            hand_pose=torch.from_numpy(pose)[None],
++            transl=torch.from_numpy(transl)[None],
++        )
++        j3d = out.joints[0].numpy()
++        return valid, betas, np.concatenate((orient, pose)), j3d
++
++    def __getitem__(self, index):
++        args = self.args
++        data = self.loader[self.indices[index]]
++        if self.ds_name == "hot3d":
++            cv_img = self._hot3d_to_pinhole(data)
++            fx = fy = HOT3D_PINHOLE_F
++            cx = cy = float(HOT3D_PINHOLE_C)
++        else:
++            cv_img = np.asarray(data["extras"]["rgb_np"])
++            cam = data["camera_params"]
++            fx, fy = [float(v) for v in cam["focal_length"]]
++            cx, cy = [float(v) for v in cam["principal_point"]]
++        cv_img = cv_img.astype(np.float32)  # RGB
++        height, width = cv_img.shape[:2]
++        intrx_full = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], dtype=np.float32)
++
++        # egocentric setup: whole frame is the crop
++        center = [width / 2.0, height / 2.0]
++        scale = max(width, height) / 200.0
++
++        augm_dict = data_utils.augm_params(
++            self.aug_data,
++            args.flip_prob,
++            args.noise_factor,
++            args.rot_factor,
++            args.scale_factor,
++        )
++        augm_dict["sc"] = 1.0  # no scaling for egocam to keep intrinsics consistent
++
++        inputs, targets, meta_info = {}, {}, {}
++        hands = {}
++        for side, s in (("right", "r"), ("left", "l")):
++            valid, betas, pose, j3d = self._gt_hand(data["hand_params"], side)
++            # 2D targets: pinhole projection of the GT joints (undistorted space)
++            z = np.clip(j3d[:, 2:3], 1e-3, None)
++            j2d = (intrx_full @ (j3d / z).T).T
++            j2d[:, 2] = 1.0
++            in_front = bool((j3d[:, 2] > 1e-3).all())
++            j2d = data_utils.j2d_processing(j2d, center, scale, augm_dict, args.img_res)
++            # ARCTIC's validity: root + at least 3 joints inside the image
++            inside = (np.abs(j2d[:, :2]) <= 1.0).all(axis=1)
++            valid = valid and in_front and inside[0] and inside.sum() >= 3
++            if not valid:
++                j2d[:, :2] = 0.0
++            hands[s] = valid
++            targets[f"mano.pose.{s}"] = torch.from_numpy(
++                data_utils.pose_processing(pose, augm_dict)
++            ).float()
++            targets[f"mano.beta.{s}"] = torch.from_numpy(betas).float()
++            targets[f"mano.j2d.norm.{s}"] = torch.from_numpy(j2d[:, :2]).float()
++            # un-augmented camera-space joints (for evaluation without augmentation)
++            targets[f"mano.j3d.full.{s}"] = torch.from_numpy(j3d).float()
++
++        img = data_utils.rgb_processing(
++            self.aug_data, cv_img, center, scale, augm_dict, img_res=args.img_res
++        )
++        inputs["img"] = self.normalize_img(torch.from_numpy(img).float())
++
++        intrx = data_utils.get_aug_intrix(
++            intrx_full.copy(),
++            args.focal_length,
++            args.img_res,
++            True,
++            width / 2.0,
++            height / 2.0,
++            augm_dict["sc"] * scale,
++        )
++        meta_info["intrinsics"] = torch.FloatTensor(intrx)
++        key = data["extras"].get("annotation_key", self.indices[index])
++        if isinstance(key, bytes):
++            key = key.decode()
++        meta_info["imgname"] = f"{self.ds_name}/{self.ego_split}/{key}"
++        meta_info["center"] = np.array(center, dtype=np.float32)
++        meta_info["is_flipped"] = augm_dict["flip"]
++        meta_info["rot_angle"] = np.float32(augm_dict["rot"])
++
++        targets["is_valid"] = float(hands["r"] or hands["l"])
++        targets["right_valid"] = float(hands["r"])
++        targets["left_valid"] = float(hands["l"])
++        targets["joints_valid_r"] = np.ones(21) * targets["right_valid"]
++        targets["joints_valid_l"] = np.ones(21) * targets["left_valid"]
++        return inputs, targets, meta_info
+diff --git a/src/factory.py b/src/factory.py
+index d751883..cb94ed5 100644
+--- a/src/factory.py
++++ b/src/factory.py
+@@ -1,9 +1,12 @@
++import os
++
+ import torch
+-from torch.utils.data import DataLoader
++from torch.utils.data import DataLoader, DistributedSampler
+ 
+ from common.torch_utils import reset_all_seeds
+ from src.datasets.arctic_dataset import ArcticDataset
+ from src.datasets.arctic_dataset_eval import ArcticDatasetEval
++from src.datasets.egoforce_dataset import EgoForceHandDataset
+ from src.datasets.tempo_dataset import TempoDataset
+ from src.datasets.tempo_inference_dataset import TempoInferenceDataset
+ from src.datasets.tempo_inference_dataset_eval import TempoInferenceDatasetEval
+@@ -26,7 +29,9 @@ def fetch_dataset_eval(args, seq=None):
+ 
+ def fetch_dataset_devel(args, is_train, seq=None):
+     split = args.trainsplit if is_train else args.valsplit
+-    if args.method in ["arctic_sf"]:
++    if args.method in ["arctic_sf_hands"]:
++        DATASET = EgoForceHandDataset
++    elif args.method in ["arctic_sf"]:
+         if is_train:
+             DATASET = ArcticDataset
+         else:
+@@ -95,16 +100,28 @@ def fetch_dataloader(args, mode, seq=None):
+     if mode == "train":
+         reset_all_seeds(args.seed)
+         dataset = fetch_dataset_devel(args, is_train=True)
+-        if type(dataset) == ArcticDataset:
++        if type(dataset) in [ArcticDataset, EgoForceHandDataset]:
+             collate_fn = None
+         else:
+             collate_fn = collate_custom_fn
++        sampler = None
++        if args.get("gpus", 1) > 1:
++            # one process per GPU (srun); Lightning's own sampler injection is disabled in
++            # train.py so that every rank validates on the full (small) val split
++            sampler = DistributedSampler(
++                dataset,
++                num_replicas=args.gpus,
++                rank=int(os.environ["SLURM_PROCID"]),
++                shuffle=args.shuffle_train,
++                seed=args.seed,
++            )
+         return DataLoader(
+             dataset=dataset,
+             batch_size=args.batch_size,
+             num_workers=args.num_workers,
+             pin_memory=args.pin_memory,
+-            shuffle=args.shuffle_train,
++            shuffle=args.shuffle_train if sampler is None else False,
++            sampler=sampler,
+             collate_fn=collate_fn,
+         )
+ 
+@@ -113,7 +130,7 @@ def fetch_dataloader(args, mode, seq=None):
+             dataset = fetch_dataset_eval(args, seq=seq)
+         else:
+             dataset = fetch_dataset_devel(args, is_train=False, seq=seq)
+-        if type(dataset) in [ArcticDataset, ArcticDatasetEval]:
++        if type(dataset) in [ArcticDataset, ArcticDatasetEval, EgoForceHandDataset]:
+             collate_fn = None
+         else:
+             collate_fn = collate_custom_fn
+@@ -131,6 +148,8 @@ def fetch_dataloader(args, mode, seq=None):
+ def fetch_model(args):
+     if args.method in ["arctic_sf"]:
+         from src.models.arctic_sf.wrapper import ArcticSFWrapper as Wrapper
++    elif args.method in ["arctic_sf_hands"]:
++        from src.models.arctic_sf_hands.wrapper import ArcticSFHandsWrapper as Wrapper
+     elif args.method in ["arctic_lstm"]:
+         from src.models.arctic_lstm.wrapper import ArcticLSTMWrapper as Wrapper
+     elif args.method in ["field_sf"]:
+diff --git a/src/models/arctic_sf_hands/model.py b/src/models/arctic_sf_hands/model.py
+new file mode 100644
+index 0000000..3879cda
+--- /dev/null
++++ b/src/models/arctic_sf_hands/model.py
+@@ -0,0 +1,106 @@
++import torch
++import torch.nn as nn
++
++import common.ld_utils as ld_utils
++from common.xdict import xdict
++from src.nets.backbone.utils import get_backbone_info
++from src.nets.hand_heads.hand_hmr import HandHMR
++from src.nets.hand_heads.mano_head import MANOHead
++from src.utils.mano_utils import build_mano_aa_fixed
++
++
++def load_motorsense_backbone(backbone, path):
++    """Copy the ResNet50 video_tower.backbone.* weights of a MotorSense contrastive checkpoint
++    (as MotorSense finetune/contact/train_contact.py does); the classifier fc is unused here."""
++    ck = torch.load(path, map_location="cpu", weights_only=False)
++    sd = ck
++    for k in ("model", "model_state_dict", "state_dict"):
++        if isinstance(sd, dict) and k in sd and isinstance(sd[k], dict):
++            sd = sd[k]
++            break
++    prefix = "video_tower.backbone."
++    sub = {}
++    for k, v in sd.items():
++        k = k[len("module."):] if k.startswith("module.") else k
++        if k.startswith(prefix) and not k.startswith(prefix + "fc."):
++            sub[k[len(prefix):]] = v
++    if not sub:
++        raise ValueError(f"{path} has no {prefix}* weights (is it a ResNet50 contrastive checkpoint?)")
++    missing, unexpected = backbone.load_state_dict(sub, strict=False)
++    missing = [k for k in missing if not k.startswith("fc.")]
++    if missing or unexpected:
++        raise ValueError(f"backbone load mismatch: missing {missing[:5]} unexpected {unexpected[:5]}")
++    return len(sub)
++
++
++class ArcticSFHands(nn.Module):
++    """ArcticSF with the object branch (ObjectHMR + ArtiHead) removed."""
++
++    def __init__(self, backbone, focal_length, img_res, args):
++        super(ArcticSFHands, self).__init__()
++        self.args = args
++        if backbone == "resnet50":
++            from src.nets.backbone.resnet import resnet50 as resnet
++        elif backbone == "resnet18":
++            from src.nets.backbone.resnet import resnet18 as resnet
++        else:
++            assert False
++        init = args.get("backbone_init", "imagenet")
++        self.backbone = resnet(pretrained=init == "imagenet")
++        if init == "motorsense":
++            n = load_motorsense_backbone(self.backbone, args.backbone_ckpt)
++            print(f"[init] loaded {n} MotorSense backbone tensors from {args.backbone_ckpt}", flush=True)
++        feat_dim = get_backbone_info(backbone)["n_output_channels"]
++        self.head_r = HandHMR(feat_dim, is_rhand=True, n_iter=3)
++        self.head_l = HandHMR(feat_dim, is_rhand=False, n_iter=3)
++
++        self.mano_r = MANOHead(
++            is_rhand=True, focal_length=focal_length, img_res=img_res
++        )
++
++        self.mano_l = MANOHead(
++            is_rhand=False, focal_length=focal_length, img_res=img_res
++        )
++        self.mano_l.mano = build_mano_aa_fixed(is_rhand=False)
++
++        self.mode = "train"
++        self.img_res = img_res
++        self.focal_length = focal_length
++
++    def forward(self, inputs, meta_info):
++        images = inputs["img"]
++        K = meta_info["intrinsics"]
++        features = self.backbone(images)
++        feat_vec = features.view(features.shape[0], features.shape[1], -1).sum(dim=2)
++
++        hmr_output_r = self.head_r(features)
++        hmr_output_l = self.head_l(features)
++
++        # weak perspective
++        root_r = hmr_output_r["cam_t.wp"]
++        root_l = hmr_output_l["cam_t.wp"]
++
++        mano_output_r = self.mano_r(
++            rotmat=hmr_output_r["pose"],
++            shape=hmr_output_r["shape"],
++            K=K,
++            cam=root_r,
++        )
++
++        mano_output_l = self.mano_l(
++            rotmat=hmr_output_l["pose"],
++            shape=hmr_output_l["shape"],
++            K=K,
++            cam=root_l,
++        )
++
++        mano_output_r["cam_t.wp.init.r"] = hmr_output_r["cam_t.wp.init"]
++        mano_output_l["cam_t.wp.init.l"] = hmr_output_l["cam_t.wp.init"]
++
++        mano_output_r = ld_utils.prefix_dict(mano_output_r, "mano.")
++        mano_output_l = ld_utils.prefix_dict(mano_output_l, "mano.")
++        output = xdict()
++        output.merge(mano_output_r)
++        output.merge(mano_output_l)
++        output["feat_vec"] = feat_vec.cpu().detach()
++        return output
+diff --git a/src/models/arctic_sf_hands/wrapper.py b/src/models/arctic_sf_hands/wrapper.py
+new file mode 100644
+index 0000000..4dde100
+--- /dev/null
++++ b/src/models/arctic_sf_hands/wrapper.py
+@@ -0,0 +1,138 @@
++import csv
++import os.path as op
++
++import torch
++
++import common.data_utils as data_utils
++import common.ld_utils as ld_utils
++from common.abstract_pl import AbstractPL
++from common.comet_utils import push_images
++from common.xdict import xdict
++from src.callbacks.loss.loss_arctic_sf_hands import compute_loss
++from src.callbacks.process.process_hands import process_data
++from src.models.arctic_sf_hands.model import ArcticSFHands
++from src.models.generic.wrapper import mul_loss_dict
++from src.utils.eval_modules_hands import eval_fn_dict
++from src.utils.mano_utils import build_mano_aa_fixed
++
++
++class ArcticSFHandsWrapper(AbstractPL):
++    """GenericWrapper + ArcticSFWrapper without the object branch, renderer or field templates."""
++
++    def __init__(self, args):
++        super().__init__(
++            args,
++            push_images,
++            "loss__val",
++            float("inf"),
++            high_loss_val=float("inf"),
++        )
++        self.args = args
++        self.mano_r = build_mano_aa_fixed(is_rhand=True)
++        self.mano_l = build_mano_aa_fixed(is_rhand=False)
++        self.add_module("mano_r", self.mano_r)
++        self.add_module("mano_l", self.mano_l)
++        self.model = ArcticSFHands(
++            backbone="resnet50",
++            focal_length=args.focal_length,
++            img_res=args.img_res,
++            args=args,
++        )
++        # smplx registers unused default pose/shape nn.Parameters; keep them out of the
++        # optimiser and out of DDP's gradient reduction
++        for layer in (self.mano_r, self.mano_l, self.model.mano_r.mano, self.model.mano_l.mano):
++            layer.requires_grad_(False)
++        self.process_fn = process_data
++        self.loss_fn = compute_loss
++        self.metric_dict = ["mpjpe.ra", "mrrpe.rl", "mpjpe.cam"]
++        self.vis_fns = []
++        self.num_vis_train = 0
++        self.num_vis_val = 0
++
++    def set_flags(self, mode):
++        self.model.mode = mode
++        if mode == "train":
++            self.train()
++        else:
++            self.eval()
++
++    def inference(self, inputs, meta_info):
++        pred = self.model(inputs, meta_info)
++        mydict = xdict()
++        mydict.merge(xdict(inputs).prefix("inputs."))
++        mydict.merge(pred.prefix("pred."))
++        mydict.merge(xdict(meta_info).prefix("meta_info."))
++        return mydict.detach()
++
++    def forward(self, inputs, targets, meta_info, mode):
++        models = {"mano_r": self.mano_r, "mano_l": self.mano_l}
++
++        self.set_flags(mode)
++        inputs = xdict(inputs)
++        targets = xdict(targets)
++        meta_info = xdict(meta_info)
++        with torch.no_grad():
++            inputs, targets, meta_info = self.process_fn(
++                models, inputs, targets, meta_info, mode, self.args
++            )
++
++        meta_info["mano.faces.r"] = self.mano_r.faces
++        meta_info["mano.faces.l"] = self.mano_l.faces
++        pred = self.model(inputs, meta_info)
++        loss_dict = self.loss_fn(
++            pred=pred, gt=targets, meta_info=meta_info, args=self.args
++        )
++        loss_dict = {k: (loss_dict[k][0].mean(), loss_dict[k][1]) for k in loss_dict}
++        loss_dict = mul_loss_dict(loss_dict)
++        loss_dict["loss"] = sum(loss_dict[k] for k in loss_dict)
++
++        # denormalize 2d keypoints for vis and eval
++        for key in list(pred.keys()):
++            if "2d.norm" in key:
++                denorm_key = key.replace(".norm", "")
++                pred[denorm_key] = data_utils.unormalize_kp2d(pred[key], self.args.img_res)
++                targets[denorm_key] = data_utils.unormalize_kp2d(
++                    targets[key], self.args.img_res
++                )
++
++        if mode == "train":
++            return {"out_dict": (inputs, targets, meta_info, pred), "loss": loss_dict}
++
++        metrics_all = self.evaluate_metrics(pred, targets, meta_info, self.metric_dict)
++        out_dict = xdict()
++        out_dict["imgname"] = meta_info["imgname"]
++        out_dict.merge(ld_utils.prefix_dict(metrics_all.to_torch(), "metric."))
++
++        if mode == "extract":
++            mydict = xdict()
++            mydict.merge(pred.prefix("pred."))
++            mydict.merge(targets.prefix("targets."))
++            mydict.merge(meta_info.prefix("meta_info."))
++            mydict.merge(out_dict)
++            return mydict.detach()
++        return out_dict, loss_dict
++
++    def evaluate_metrics(self, pred, targets, meta_info, specs):
++        metric_dict = xdict()
++        for key in specs:
++            metric_dict.merge(eval_fn_dict[key](pred, targets, meta_info))
++        return metric_dict
++
++    def on_validation_epoch_end(self):
++        outputs = self.inference_epoch_end(self.val_step_outputs, postfix="__val")
++        self.log("loss__val", outputs["loss__val"])
++        self.val_step_outputs.clear()
++        # comet is muted on the cluster; keep a local record of every validation pass
++        # (val is not sharded under DDP, so every rank computes the same numbers)
++        if self.global_rank != 0:
++            return outputs
++        row = {"epoch": self.current_epoch, "step": self.global_step}
++        row.update({k: float(v) for k, v in outputs.items()})
++        csv_p = op.join(self.args.log_dir, "val_metrics.csv")
++        new = not op.exists(csv_p)
++        with open(csv_p, "a") as f:
++            writer = csv.DictWriter(f, fieldnames=list(row.keys()))
++            if new:
++                writer.writeheader()
++            writer.writerow(row)
++        return outputs
+diff --git a/src/parsers/configs/arctic_sf_hands.py b/src/parsers/configs/arctic_sf_hands.py
+new file mode 100644
+index 0000000..9c570c6
+--- /dev/null
++++ b/src/parsers/configs/arctic_sf_hands.py
+@@ -0,0 +1,4 @@
++from src.parsers.configs.generic import DEFAULT_ARGS_ALLO, DEFAULT_ARGS_EGO
++
++DEFAULT_ARGS_EGO["img_feat_version"] = ""  # should use ArcticDataset
++DEFAULT_ARGS_ALLO["img_feat_version"] = ""  # should use ArcticDataset
+diff --git a/src/parsers/generic_parser.py b/src/parsers/generic_parser.py
+index ca9571f..f83aca8 100644
+--- a/src/parsers/generic_parser.py
++++ b/src/parsers/generic_parser.py
+@@ -75,7 +75,7 @@ def add_generic_args(parser):
+         "--eval_on",
+         type=str,
+         default=None,
+-        choices=[None, "val", "test", "minival", "minitest"],
++        choices=[None, "val", "test", "minival", "minitest", "eval"],
+         help="Test mode set to eval on",
+     )
+ 
+diff --git a/src/parsers/parser.py b/src/parsers/parser.py
+index 92f4a8a..b2a5d6d 100644
+--- a/src/parsers/parser.py
++++ b/src/parsers/parser.py
+@@ -12,18 +12,36 @@ def construct_args():
+         "--method",
+         type=str,
+         default=None,
+-        choices=[None, "arctic_sf", "arctic_lstm", "field_sf", "field_lstm"],
++        choices=[None, "arctic_sf", "arctic_sf_hands", "arctic_lstm", "field_sf", "field_lstm"],
+     )
+     parser.add_argument("--exp_key", type=str, default=None)
+     parser.add_argument("--extraction_mode", type=str, default=None)
+     parser.add_argument("--img_feat_version", type=str, default=None)
+     parser.add_argument("--window_size", type=int, default=None)
+     parser.add_argument("--eval", action="store_true")
++    parser.add_argument(
++        "--ego_dataset",
++        type=str,
++        default="arctic",
++        choices=["arctic", "h2o", "hot3d"],
++        help="EgoForce-processed dataset for arctic_sf_hands",
++    )
++    parser.add_argument(
++        "--backbone_init",
++        type=str,
++        default="imagenet",
++        choices=["imagenet", "motorsense", "scratch"],
++        help="arctic_sf_hands ResNet50 init; motorsense reads video_tower.backbone.* from --backbone_ckpt",
++    )
++    parser.add_argument("--backbone_ckpt", type=str, default="")
++    parser.add_argument("--gpus", type=int, default=1, help="DDP processes (one per GPU, launched by srun)")
+     parser = add_generic_args(parser)
+     args = EasyDict(vars(parser.parse_args()))
+ 
+     if args.method in ["arctic_sf"]:
+         import src.parsers.configs.arctic_sf as config
++    elif args.method in ["arctic_sf_hands"]:
++        import src.parsers.configs.arctic_sf_hands as config
+     elif args.method in ["arctic_lstm"]:
+         import src.parsers.configs.arctic_lstm as config
+     elif args.method in ["field_sf"]:
+diff --git a/src/utils/eval_modules_hands.py b/src/utils/eval_modules_hands.py
+new file mode 100644
+index 0000000..6fb73bb
+--- /dev/null
++++ b/src/utils/eval_modules_hands.py
+@@ -0,0 +1,49 @@
++import numpy as np
++import torch
++
++import common.metrics as metrics
++import common.torch_utils as torch_utils
++from common.xdict import xdict
++from src.utils.eval_modules import eval_mpjpe_ra
++
++
++def eval_mrrpe_rl(pred, targets, meta_info):
++    """Right-to-left part of eval_modules.eval_mrrpe (no object in the EgoForce data)."""
++    left_valid = targets["left_valid"]
++    right_valid = targets["right_valid"]
++    mrrpe_rl = metrics.compute_mrrpe(
++        targets["mano.j3d.cam.r"][:, 0],
++        targets["mano.j3d.cam.l"][:, 0],
++        pred["mano.j3d.cam.r"][:, 0],
++        pred["mano.j3d.cam.l"][:, 0],
++        left_valid * right_valid,
++    )
++    metric_dict = xdict()
++    metric_dict["mrrpe/r/l"] = mrrpe_rl
++    metric_dict = metric_dict.mul(1000.0).to_np()
++    return metric_dict
++
++
++def eval_mpjpe_cam(pred, targets, meta_info):
++    """Camera-space (absolute) MPJPE, the metric EgoForce reports; not part of ARCTIC."""
++    out = {}
++    for s, valid in (("r", targets["right_valid"]), ("l", targets["left_valid"])):
++        out[s] = metrics.compute_joint3d_error(
++            targets[f"mano.j3d.cam.{s}"], pred[f"mano.j3d.cam.{s}"], valid
++        ).mean(axis=1)
++    mpjpe_h = torch_utils.nanmean(
++        torch.FloatTensor(np.stack((out["r"], out["l"]), axis=1)), dim=1
++    )
++    metric_dict = xdict()
++    metric_dict["mpjpe/cam/h"] = mpjpe_h
++    metric_dict["mpjpe/cam/r"] = torch.FloatTensor(out["r"])
++    metric_dict["mpjpe/cam/l"] = torch.FloatTensor(out["l"])
++    metric_dict = metric_dict.mul(1000.0).to_np()
++    return metric_dict
++
++
++eval_fn_dict = {
++    "mpjpe.ra": eval_mpjpe_ra,
++    "mrrpe.rl": eval_mrrpe_rl,
++    "mpjpe.cam": eval_mpjpe_cam,
++}
+diff --git a/src/utils/mano_utils.py b/src/utils/mano_utils.py
+new file mode 100644
+index 0000000..94809a2
+--- /dev/null
++++ b/src/utils/mano_utils.py
+@@ -0,0 +1,20 @@
++import os
++
++import torch
++
++from common.body_models import build_mano_aa
++
++# EgoForce fits its left-hand MANO with the smplx left shapedirs bug fixed
++# (https://github.com/vchoutas/smplx/issues/48). ARCTIC's own layer does not apply the fix,
++# so for the EgoForce data the same fix is applied to every MANO layer (GT and model).
++FIX_LEFT_SHAPEDIRS = os.environ.get("FIX_LEFT_SHAPEDIRS", "1") == "1"
++
++
++def build_mano_aa_fixed(is_rhand, create_transl=False, flat_hand=False):
++    layer = build_mano_aa(is_rhand, create_transl=create_transl, flat_hand=flat_hand)
++    if not is_rhand and FIX_LEFT_SHAPEDIRS:
++        right = build_mano_aa(True)
++        diff = torch.sum(torch.abs(layer.shapedirs[:, 0, :] - right.shapedirs[:, 0, :]))
++        if diff < 1:
++            layer.shapedirs[:, 0, :] *= -1
++    return layer
