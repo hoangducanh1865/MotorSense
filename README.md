@@ -1,170 +1,101 @@
-# EMG-Guided Video Pretraining
+# MotorSense
 
-This repository trains a video model to predict EMG-derived discrete motor-code targets from RGB clips. It is a self-contained export of the `emg_pretraining` pipeline: the video transforms, optimizer helper, VQ-VAE architecture, and EMG preprocessing utilities are included locally.
+**<PAPER TITLE>**
+<AUTHORS> · NeurIPS 2026 · [Paper](<LINK>) · [Project page](<LINK>) · [Data](<LINK>)
 
-The training data and pretrained EMG tokenizer checkpoints are not included. Place them in the paths shown below, or override the paths in `emg_pretraining/configs/default.yaml`.
+MotorSense is a dataset of egocentric video paired with bimanual forearm surface EMG and IMU, and a recipe for
+pretraining video encoders by aligning what the camera sees with what the forearm muscles do. This repository
+contains the data loaders, the contrastive video↔EMG/IMU pretraining, the released checkpoints, and the fine-tuning
+code for every downstream result in the paper.
 
-## Data Availability
+* **Data:** 370 recordings, 70.4 hours of video with synchronised 8-channel EMG + 6-axis IMU on both forearms
+  (Project Aria glasses and a head-mounted smartphone), with 5,209 annotated action segments and 4,700 per-hand
+  contact intervals. See [docs/DATA.md](docs/DATA.md).
+* **Pretraining:** Hiera-B or ResNet-50 video tower, temporal conv + BiLSTM EMG and IMU towers, symmetric InfoNCE
+  between per-time-step tokens, no labels. See [docs/PRETRAINING.md](docs/PRETRAINING.md).
+* **Downstream:** MotorSense action recognition and hand contact, EPIC-KITCHENS-100, Something-Something v2 and
+  Ego-Exo4D keystep recognition. See [docs/FINETUNING.md](docs/FINETUNING.md).
 
-For the privacy requirements of this anonymous submission, we cannot share a Hugging Face link to the data. Google Drive requires the uploader account to be made public, which would also break anonymity. Because the files are large, we do not have an anonymous way to share the full dataset during review. Once the paper is accepted, we will immediately release the data.
+## Installation
 
-## What It Does
+```bash
+git clone https://github.com/edess442/MotorSense.git && cd MotorSense
+conda create -n motorsense python=3.11 -y && conda activate motorsense
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128   # or the build for your CUDA
+pip install -r requirements.txt && pip install -e .
+```
 
-For each synchronized recording, the pipeline samples a center time, extracts a short RGB clip, extracts matching left- and right-hand EMG windows, encodes each EMG window with frozen hand-specific VQ-VAE tokenizers, converts token IDs to code histograms, and trains a Hiera video backbone to predict those histograms.
+Hiera and torchvision download their Kinetics-400 / ImageNet weights on first use. Training uses bf16 autocast, so
+an Ampere or newer GPU is expected.
 
-The default objective is:
+## Data and checkpoints
 
 ```text
-video clip -> left/right EMG code histograms
+data/MotorSense/                         dataset release (docs/DATA.md)
+checkpoints/motorsense_hiera_b16_ep150.pt     Hiera-B, for action recognition
+checkpoints/motorsense_resnet50_f3_ep140.pt   ResNet-50, for hand contact
 ```
 
-The default model is `hiera_base_16x224` from `hiera-transformer`, initialized with the `mae_k400` checkpoint.
+Download links: `<DATA LINK>`, `<CHECKPOINT LINK>`. Details in [docs/CHECKPOINTS.md](docs/CHECKPOINTS.md).
 
-## Repository Layout
+## Quick start
+
+```bash
+# Pretraining (4 GPUs for Hiera-B, 2 for ResNet-50; keep the global batch when changing the GPU count)
+torchrun --nproc_per_node=4 -m motorsense.pretrain.train --config configs/pretrain/hiera_b16_emg_imu.yaml
+
+# MotorSense action recognition from the released checkpoint, and the K400-MAE baseline
+python finetune/action/train.py --init motorsense --ckpt checkpoints/motorsense_hiera_b16_ep150.pt --run_name v_ms
+python finetune/action/train.py --init k400_mae --run_name v_k400mae
+
+# MotorSense hand contact
+python finetune/contact/train_contact.py --init motorsense --ckpt checkpoints/motorsense_resnet50_f3_ep140.pt --run_name ms_s0
+
+# EPIC-KITCHENS-100 (also --dataset ssv2 | egoexo; --mode e2e | frozen)
+torchrun --nproc_per_node=4 finetune/benchmarks/run.py --dataset epic --mode frozen \
+    --data_root <EPIC frames> --annotations <epic-kitchens-100-annotations> \
+    --ckpt checkpoints/motorsense_hiera_b16_ep150.pt --out runs/bench/epic_frozen_ms
+```
+
+`scripts/reproduce_finetuning.sh` lists every run behind the reference results in
+[docs/FINETUNING.md](docs/FINETUNING.md); `scripts/*.sbatch` are Slurm examples for pretraining.
+
+## Repository layout
 
 ```text
-.
-|-- emg_pretraining/
-|   |-- configs/default.yaml
-|   |-- train.py
-|   |-- data.py
-|   |-- models.py
-|   |-- vqvae_utils.py
-|   |-- vqvae_emg.py
-|   |-- utils.py
-|   |-- video_transforms.py
-|   |-- submitit_launch.py
-|   `-- local_batch_launch.py
-|-- scripts/run_sbatch_batch4.sh
-|-- data/EMG/
-|-- tokenizers/
-|-- requirements.txt
-`-- pyproject.toml
+motorsense/
+  pretrain/data.py             recordings, window sampling, EMG QA, same-recording batch sampler
+  pretrain/models.py           Hiera-B / ResNet-50 video towers, contrastive model
+  pretrain/signal_temporal.py  EMG and IMU towers
+  pretrain/train.py            DDP training loop
+  video_transforms.py, utils.py
+configs/pretrain/              the two pretraining configurations
+finetune/action/               MotorSense verb/noun recognition (Hiera-B)
+finetune/contact/              MotorSense per-vertex hand contact (ResNet-50) + reference hand mesh
+finetune/benchmarks/           EPIC-KITCHENS-100, SSv2, Ego-Exo4D keystep (Hiera-B)
+tools/                         checkpoint export
+docs/                          data, pretraining, fine-tuning, checkpoints
 ```
 
-## Data Format
+## License
 
-Set `data.emg_root` in the config to a directory containing recording folders. By default this is `./data/EMG`.
+Code: see [LICENSE](LICENSE). Dataset: `<DATA LICENSE>`. The Hiera-B checkpoint is fine-tuned from Meta's Hiera MAE
+Kinetics-400 weights (CC BY-NC 4.0), and the ResNet-50 checkpoint from torchvision's ImageNet weights; their terms
+apply to the derived checkpoints.
 
-Each recording folder should contain:
+## Citation
 
-```text
-RecordingName/
-|-- camera_poses.csv
-|-- left.csv
-|-- right.csv
-|-- frames/
-|   |-- frame_0000000000.jpg
-|   `-- ...
-`-- hand_bboxes.csv        # optional
+```bibtex
+@inproceedings{motorsense2026,
+  title     = {<PAPER TITLE>},
+  author    = {<AUTHORS>},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year      = {2026}
+}
 ```
 
-The loader treats each recording as an unlabeled synchronized sequence. `camera_poses.csv` provides frame timestamps, `left.csv` and `right.csv` provide EMG/IMU streams, and `hand_bboxes.csv` is used when available for visibility-aware crops.
+## Acknowledgements
 
-## Tokenizer Checkpoints
-
-The default config expects one frozen VQ-VAE checkpoint per hand:
-
-```text
-tokenizers/
-|-- left_hand/vqvae_020.pt
-`-- right_hand/vqvae_020.pt
-```
-
-The default tokenizer metadata is:
-
-```yaml
-codes_per_second: 64
-emg_window_size: 5
-window_sec: 1.5
-fs: 500
-```
-
-If your tokenizer checkpoints use different metadata, edit the `tokenizers:` section in `emg_pretraining/configs/default.yaml`.
-
-You can also point to external paths with environment variables:
-
-```yaml
-checkpoint_path: ${TOKENIZER_ROOT}/left_hand/vqvae_020.pt
-```
-
-## Install
-
-From the repository root:
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-pip install -e .
-```
-
-Install the PyTorch build that matches your CUDA version if the generic `torch` wheel in `requirements.txt` is not suitable for your cluster.
-
-## Run Training
-
-Single process:
-
-```bash
-python -m emg_pretraining.train \
-  --config emg_pretraining/configs/default.yaml
-```
-
-Useful lightweight smoke test:
-
-```bash
-python -m emg_pretraining.train \
-  --config emg_pretraining/configs/default.yaml \
-  --diagnostics
-```
-
-To write outputs somewhere else:
-
-```bash
-python -m emg_pretraining.train \
-  --config emg_pretraining/configs/default.yaml \
-  --experiment-dir ./experiments/debug_run
-```
-
-Enable Weights & Biases by setting `wandb.mode: online` in the config.
-
-## Multi-GPU and Slurm
-
-For a single Slurm job, edit `scripts/run_sbatch_batch4.sh` for your partition, account, GPU type, and conda environment, then submit:
-
-```bash
-mkdir -p slurm_logs
-sbatch scripts/run_sbatch_batch4.sh
-```
-
-For submitit-based Slurm launch:
-
-```bash
-python -m emg_pretraining.submitit_launch \
-  --config emg_pretraining/configs/default.yaml
-```
-
-For local batches across visible GPUs:
-
-```bash
-python -m emg_pretraining.local_batch_launch \
-  --config emg_pretraining/configs/default.yaml \
-  --batch-size 4 \
-  --gpu-ids 0,1,2,3
-```
-
-## Common Config Knobs
-
-- `data.emg_root`: root directory containing recording folders.
-- `data.val_recordings`: recording names held out for validation.
-- `data.batch_size`: batch size per process.
-- `data.num_frames`: number of frames per video clip.
-- `data.model_window_sec` and `data.vqvae_window_sec`: clip and EMG target duration. The current training path expects them to match.
-- `train.target_mode`: `histogram`, `sequence_codes`, or `sequence_embeddings`.
-- `model.freeze_backbone`: train only the prediction heads when set to `true`.
-- `distributed.enabled`: enable distributed environment handling.
-
-## Outputs
-
-Training writes outputs under `experiment.root` or `--experiment-dir`, including resolved config/state files, checkpoints when enabled, and optional diagnostic media. Generated outputs, logs, data, and tokenizer checkpoints are ignored by git.
+The video backbones and fine-tuning recipes build on [Hiera](https://github.com/facebookresearch/hiera) and
+torchvision; the EMG/IMU towers follow the temporal-conv + recurrent design of
+[emg2pose](https://github.com/facebookresearch/emg2pose); the contact crops follow HACO.

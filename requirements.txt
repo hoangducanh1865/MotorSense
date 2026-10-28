@@ -1,12 +1,13 @@
-torch
-torchvision
-timm
-hiera-transformer
+# Tested with Python 3.11, PyTorch 2.9.1 + CUDA 12.8, torchvision 0.24.1.
+torch>=2.1
+torchvision>=0.16
+hiera-transformer>=0.1.4
 numpy
 pandas
 scipy
+pyyaml
+tqdm
+pillow
+opencv-python
+omegaconf
 matplotlib
-Pillow
-PyYAML
-submitit
-wandb

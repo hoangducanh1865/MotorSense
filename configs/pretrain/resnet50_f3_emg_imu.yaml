@@ -1,0 +1,137 @@
+# MotorSense contrastive pretraining, frame-wise ResNet-50 video tower (the checkpoint used for hand contact).
+#
+# Same data, objective, temperature and schedule as hiera_b16_emg_imu.yaml, with 3 frames per clip, each encoded by
+# an ImageNet ResNet-50 into one token (tokens concatenated, not pooled; the signal towers read out at every frame),
+# and a global contrastive batch of 512.
+#
+# Launch on 2 GPUs (paper: 2 x H200 141 GB). batch_size is per process: 256 x 2 = 512:
+#   torchrun --nproc_per_node=2 -m motorsense.pretrain.train --config configs/pretrain/resnet50_f3_emg_imu.yaml
+# With other GPU counts, keep the GLOBAL batch (and train_samples_per_epoch x world_size) the same.
+# Note that batch-norm statistics are computed per GPU.
+experiment:
+  seed: 0
+data:
+  emg_root: data/MotorSense/recordings
+  # Pretraining uses no labels and every recording (no held-out validation; every epoch is a checkpoint).
+  # To hold recordings out, list them here and set allow_no_val: false.
+  val_recordings: []
+  allow_no_val: true
+  hand_mode: both
+  combine_hands: true
+  include_imu: true
+  emg_only: false
+  imu_only: false
+  # EMG: 4th-order zero-phase 10 Hz high-pass, then z-scored per channel and recording. IMU: z-scored.
+  emg_preprocess: highpass
+  emg_highpass_hz: 10.0
+  emg_standardize: true
+  log_emg: false
+  fs: 500
+  # Video window length (s): training lengths are drawn from a 0.25 s grid over [1, 4.5]; each length has its own
+  # eligible window centres. EMG/IMU cover the window plus signal_context_sec on each side.
+  window_sec: 1.5
+  train_window_sec_range: [1, 4.5]
+  train_window_sec_step: 0.25
+  val_window_sec: 1.5
+  signal_context_sec: 1.0
+  # Recordings are drawn in proportion to their eligible seconds of signal (frame rates differ between recordings).
+  recording_sampling: eligible_time
+  # A window is eligible if at least one arm's EMG passes the checks below; a failing arm is zero-filled.
+  emg_arm_requirement: either
+  emg_window_size: 5
+  min_filter_len: 128
+  max_timestamp_error_sec: 0.01
+  min_signal_rows_per_sec: 495
+  skip_initial_sec: 0.0
+  # Drop windows whose EMG (window + context) touches a second flagged by these per-second EMG quality checks
+  # (lost packets, artifacts, amplifier limit, baseline swings; thresholds in motorsense/pretrain/data.py).
+  emg_qa:
+    enabled: true
+    checks: [lost, artifact, limit, swing]
+  num_frames: 3
+  image_size: 224
+  # One random crop per clip that contains a visible hand box (width and height scaled independently by
+  # U(bbox_crop_image_scale, 1)); clips without a hand use U(no_hand_crop_image_scale, 1).
+  require_visible_hands: false
+  prefer_visible_hands: false
+  visible_hand_preference_attempts: 16
+  use_hand_crops: true
+  bbox_crop_image_scale: 0.1
+  no_hand_crop_image_scale: 0.4
+  batch_size: 256  # per process
+  val_batch_size: 128
+  # Each GLOBAL batch is built from one recording with non-overlapping windows (window + 2 x context never
+  # overlap), topped up from further recordings (drawn by eligible time) when it runs out.
+  same_recording_per_batch: true
+  same_recording_fill_nonoverlap: true
+  num_workers: 22  # per process
+  train_samples_per_epoch: 25856  # per process = 256 x 101 steps
+  val_samples_per_epoch: 300
+  max_participants: null
+  # Per-recording EMG/IMU arrays and QA flags are computed once and memory-mapped from here.
+  signal_cache_dir: cache/signals
+  normalize:
+    mean: [0.485, 0.456, 0.406]
+    std: [0.229, 0.224, 0.225]
+  transforms:
+    train:
+    - {type: resize, size: [224, 224], antialias: true}
+    - {type: color_jitter, brightness: 0.4, contrast: 0.4, saturation: 0.4, hue: 0.1, p: 0.8}
+    - {type: rand_augment, num_ops: 2, magnitude: 9, interpolation: bilinear, fill: 128}
+    - {type: to_image}
+    - {type: to_dtype, dtype: float32, scale: true}
+    - {type: normalize, mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225]}
+    val:
+    - {type: resize, size: [224, 224], antialias: true}
+    - {type: to_image}
+    - {type: to_dtype, dtype: float32, scale: true}
+    - {type: normalize, mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225]}
+model:
+  embed_dim: 1024
+  video:
+    # Frame-wise ResNet-50 (ImageNet V2 weights): one token per frame, concatenated over the 3 frames.
+    arch: resnet50_video
+    weights: IMAGENET1K_V2
+    pretrained: true
+    dropout: 0.0
+    input_layout: BTCHW
+    freeze_backbone: false
+  emg:
+    # Temporal conv + BiLSTM towers (motorsense/pretrain/signal_temporal.py), read out at the video token times.
+    arch: emg_imu_temporal
+    emg_channels_per_hand: 8
+    imu_channels_per_hand: 6
+    emg_width: 128
+    imu_width: 64
+    hidden_dim: 256
+    dropout: 0.1
+  train_logit_scale: false
+  logit_scale_init: 100.0  # tau = 0.01
+train:
+  objective_mode: separate_retrieval
+  objective_weights:
+    video_emg: 1.0
+    video_imu: 1.0
+  epochs: 180
+  warmup_epochs: 3
+  scheduler: cosine
+  min_lr: 1.0e-06
+  lr: 0.0003           # IMU tower ("other" group)
+  lr_backbone: 5.0e-05 # ResNet-50
+  lr_head: 0.0003      # video projection
+  weight_decay: 0.01
+  groups:
+    emg_tower:
+      lr: 0.0003
+      weight_decay: 0.01
+      scheduler: cosine
+      warmup_epochs: 3
+      min_lr: 1.0e-06
+checkpoint:
+  dir: checkpoints/pretrain/resnet50_f3_emg_imu
+  save_every_epochs: 5
+  epoch_weights_only: true  # epoch_XXXX.pt = weights + metrics; last.pt keeps the optimizer state for --resume
+  save_best: false
+  best_metric: video_to_emg_mean_rank
+  best_metric_mode: min
+  save_last: true
