@@ -5,7 +5,10 @@
 | `motorsense_hiera_b16_ep150.pt` | Hiera-B 16×224 | `configs/pretrain/hiera_b16_emg_imu.yaml` | 150 / 180 | action recognition (MotorSense, EPIC-KITCHENS-100, SSv2, Ego-Exo4D) |
 | `motorsense_resnet50_f3_ep140.pt` | ResNet-50 (3 frames) | `configs/pretrain/resnet50_f3_emg_imu.yaml` | 140 / 180 | hand contact |
 
-**Download:** `<LINK TO BE ADDED>`. Put the files in `checkpoints/`.
+**Download:** `python scripts/download_motorsense.py --only checkpoints` puts both files in `checkpoints/`. Direct
+links: [Hiera-B](https://huggingface.co/datasets/edessa/motorsense/resolve/main/checkpoints/motorsense_hiera_b16_ep150.pt)
+(216 MB), [ResNet-50](https://huggingface.co/datasets/edessa/motorsense/resolve/main/checkpoints/motorsense_resnet50_f3_ep140.pt)
+(113 MB).
 
 Each file is a dict with `model` (the full state dict: `video_tower.*`, `emg_tower.*`, `imu_tower.*`,
 `logit_scale`), `epoch` and `config` (the released config). It loads into

@@ -17,8 +17,10 @@ setup, frame count, frame rate, duration and resolution.
 All 370 recordings are used, without labels, for contrastive pretraining. Subsets carry action and hand-contact
 annotations (below).
 
-**Download:** `<LINK TO BE ADDED>`. The release unpacks to `MotorSense/`; the code expects it at `data/MotorSense`
-(or pass `--data_root` / set `data.emg_root`).
+**Download:** [huggingface.co/datasets/edessa/motorsense](https://huggingface.co/datasets/edessa/motorsense)
+(≈ 0.9 TB; each recording's frames are one `frames.tar`). `python scripts/download_motorsense.py` downloads,
+filters (`--recordings`, `--setup`, `--subset actions|contacts`, `--no_frames`) and unpacks it into `data/MotorSense`,
+where the code expects it (or pass `--data_root` / set `data.emg_root`); see the [README](../README.md#download).
 
 ## Layout
 
