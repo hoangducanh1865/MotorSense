@@ -2,9 +2,13 @@
 
 # MotorSense
 
-**<PAPER TITLE>**
+**MotorSense: A Video-EMG Dataset of Motoric Representations for Action Understanding**
 
-<AUTHORS> · NeurIPS 2026
+Eadom Dessalene<sup>1</sup>, Michael Maynord<sup>1</sup>, Amir-Hossein Shahidzadeh<sup>1</sup>, Botao He<sup>1</sup>, Yasamin Tabatabaee<sup>2</sup>, Ruoshi Liu<sup>1</sup>, Ruohan Gao<sup>1</sup>, Paul Pu Liang<sup>3</sup>, Yiannis Aloimonos<sup>1</sup>
+
+<sup>1</sup>University of Maryland, College Park · <sup>2</sup>Carnegie Mellon University · <sup>3</sup>Massachusetts Institute of Technology
+
+NeurIPS 2026
 
 [Paper](<LINK>) · [Project page](<LINK>) · [Dataset 🤗](https://huggingface.co/datasets/edessa/motorsense) · [Checkpoints](#checkpoints)
 
@@ -206,9 +210,9 @@ apply to the derived checkpoints.
 ## Citation
 
 ```bibtex
-@inproceedings{motorsense2026,
-  title     = {<PAPER TITLE>},
-  author    = {<AUTHORS>},
+@inproceedings{dessalene2026motorsense,
+  title     = {{MotorSense}: A Video-{EMG} Dataset of Motoric Representations for Action Understanding},
+  author    = {Dessalene, Eadom and Maynord, Michael and Shahidzadeh, Amir-Hossein and He, Botao and Tabatabaee, Yasamin and Liu, Ruoshi and Gao, Ruohan and Liang, Paul Pu and Aloimonos, Yiannis},
   booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
   year      = {2026}
 }
