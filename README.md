@@ -16,13 +16,13 @@ NeurIPS 2026
 
 <table>
 <tr><td colspan="4" align="center"><b>Project Aria Gen 1</b></td></tr>
-<tr><td width="25%"><img src="assets/clips/g1_cut_bread.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_cut_cucumber.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_open_can.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_wash_ladle.gif" width="100%"></td></tr>
+<tr><td width="25%"><img src="assets/clips/g1_P02_1.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_P03_2.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_P04_1.gif" width="100%"></td><td width="25%"><img src="assets/clips/g1_P07_2.gif" width="100%"></td></tr>
 <tr><td colspan="4" align="center"><b>Project Aria Gen 2</b></td></tr>
-<tr><td width="25%"><img src="assets/clips/g2_mix_pasta.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_open_package.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_pour_mixture.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_remove_skin.gif" width="100%"></td></tr>
+<tr><td width="25%"><img src="assets/clips/g2_P06_4.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_P08_6.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_M_4.gif" width="100%"></td><td width="25%"><img src="assets/clips/g2_P08_2.gif" width="100%"></td></tr>
 <tr><td colspan="4" align="center"><b>Head-mounted smartphone</b></td></tr>
-<tr><td width="25%"><img src="assets/clips/sp_cut_pepper.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_mix_dough.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_close_container.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_rip_tape.gif" width="100%"></td></tr>
+<tr><td width="25%"><img src="assets/clips/sp_S_069.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_S_190.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_S_220.gif" width="100%"></td><td width="25%"><img src="assets/clips/sp_S_092.gif" width="100%"></td></tr>
 </table>
-<p align="center"><sub>Egocentric video with the 8-channel surface EMG of the left and right forearm (channels 1–8 around the armband), on one shared clock; the EMG scrolls with the video and ends at the current frame.</sub></p>
+<p align="center"><sub>Egocentric video with the 8-channel surface EMG of the left and right forearm (channels 1–8 around the armband), on one shared clock; the EMG scrolls with the video and ends at the current frame. Each clip is a different participant or session.</sub></p>
 
 MotorSense is a dataset of **egocentric video paired with bimanual forearm surface EMG and IMU**, and a recipe for
 pretraining video encoders by aligning what the camera sees with what the forearm muscles do. This repository
