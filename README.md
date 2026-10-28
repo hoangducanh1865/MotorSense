@@ -201,14 +201,6 @@ docs/                          data, pretraining, fine-tuning, checkpoints
 assets/                        README figures
 ```
 
-## License
-
-Code: see [LICENSE](LICENSE). `finetune/hand_recon/` patches the [ARCTIC](https://github.com/zc-alexfan/arctic) and
-uses the [EgoForce](https://github.com/dfki-av/EgoForce) code, which `setup.sh` downloads under their own
-(non-commercial) licences; MANO must be obtained separately. Dataset: `<DATA LICENSE>`. The Hiera-B checkpoint is fine-tuned from Meta's Hiera MAE
-Kinetics-400 weights (CC BY-NC 4.0), and the ResNet-50 checkpoint from torchvision's ImageNet weights; their terms
-apply to the derived checkpoints.
-
 ## Citation
 
 ```bibtex
@@ -222,5 +214,4 @@ apply to the derived checkpoints.
 
 ## Acknowledgements
 
-The video backbones and fine-tuning recipes build on [Hiera](https://github.com/facebookresearch/hiera) and
-torchvision; the contrastive objective follows [CLIP](https://github.com/openai/CLIP); the contact crops follow HACO.
+We thank [Trace Labs](https://www.tracelabs.ai/) for their help collecting data for MotorSense.
