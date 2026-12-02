@@ -1,0 +1,18 @@
+# Colab env for MotorSense fine-tuning. Edit here -> setup_env.sh rebuilds the cached env.
+# Versions from the repo's tested setup (Python 3.11, PyTorch 2.9.1 + CUDA 12.8, torchvision 0.24.1).
+# cu128 wheels run on L4 / A100 / G4 (Blackwell).
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.9.1
+torchvision==0.24.1
+hiera-transformer>=0.1.4
+numpy
+pandas
+scipy
+pyyaml
+tqdm
+pillow
+opencv-python-headless
+omegaconf
+matplotlib
+huggingface_hub
+ipykernel
