@@ -12,6 +12,7 @@ accepts writes; unthrottled, the local upload queue fills the disk and is lost i
 
 Output:  <data_root>/recordings/<rec>/frames_finetune.tar   (+ frames_finetune.json: list of frame ids, sizes)
 Usage:   python colab/prepare_frames.py --data_root /content/drive/MyDrive/it/fpt/work/data/datasets/motorsense
+         (parallel: run with --shard 0/3, 1/3, 2/3 and split --drive_mib_s between them)
 """
 
 from __future__ import annotations
@@ -67,14 +68,16 @@ def main():
     ap.add_argument("--tmp", default="/content/ms_tmp", type=Path, help="local scratch (not Drive)")
     ap.add_argument("--drive_mib_s", type=float, default=25.0, help="throttle for writes to Drive")
     ap.add_argument("--recordings", nargs="*")
+    ap.add_argument("--shard", default="0/1", help="i/n: process every n-th recording starting at i (parallel runs)")
     args = ap.parse_args()
+    shard_i, shard_n = map(int, args.shard.split("/"))
 
     if subprocess.run(["findmnt", "/content/drive"], capture_output=True).returncode != 0 and \
             str(args.data_root).startswith("/content/drive"):
         raise SystemExit("Google Drive is not mounted; refusing to write into /content/drive")
 
     need = needed_frames(args.data_root)
-    recs = sorted(args.recordings or need)
+    recs = sorted(args.recordings or need)[shard_i::shard_n]
     total_t0 = time.time()
     for i, rec in enumerate(recs):
         out_dir = args.data_root / "recordings" / rec
