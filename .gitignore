@@ -6,3 +6,4 @@ cache/
 checkpoints/
 runs/
 *.log
+.DS_Store
