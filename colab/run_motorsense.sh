@@ -10,10 +10,13 @@
 #   actions  frozen : K400-MAE 16.86 | MotorSense 34.89
 #   contact  iou_all: scratch 23.43 | ImageNet 59.80 | MotorSense 64.76 (mean of seeds 0,1,2)
 set -euo pipefail
-cd /content/drive/MyDrive/it/fpt/work/code/MotorSense
+# Paths default to the Colab/Drive layout; override with env vars elsewhere (VM without our Drive, Kaggle):
+#   CODE (repo checkout), DATA (staged dataset root), CK (checkpoint dir), OUT (runs dir).
+#   MS_AMP=fp16 for GPUs without bf16 (T4, P100).
+cd "${CODE:-/content/drive/MyDrive/it/fpt/work/code/MotorSense}"
 DATA=${DATA:-/content/data/motorsense}
-CK=/content/drive/MyDrive/it/fpt/work/data/motorsense/checkpoints
-OUT=/content/drive/MyDrive/it/fpt/work/data/motorsense/runs
+CK=${CK:-/content/drive/MyDrive/it/fpt/work/data/motorsense/checkpoints}
+OUT=${OUT:-/content/drive/MyDrive/it/fpt/work/data/motorsense/runs}
 MS_HIERA=$CK/motorsense_hiera_b16_ep150.pt
 MS_RN50=$CK/motorsense_resnet50_f3_ep140.pt
 NW=${NUM_WORKERS:-$(( $(nproc) > 8 ? 8 : $(nproc) ))}

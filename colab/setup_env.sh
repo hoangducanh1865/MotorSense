@@ -11,21 +11,23 @@
 # TORCH_HOME points at Drive so the Hiera MAE-K400 / ResNet-50 ImageNet weights are downloaded once.
 set -euo pipefail
 
-findmnt /content/drive >/dev/null || { echo "Google Drive is not mounted at /content/drive" >&2; exit 1; }
-
-REPO=/content/drive/MyDrive/it/fpt/work/code/MotorSense
-CACHE=/content/drive/MyDrive/it/fpt/data/venvs
+# Without our Drive (another account's Colab, Kaggle): REPO=<checkout> CACHE= TORCH_HOME_DIR=<local dir> bash ...
+REPO=${REPO:-/content/drive/MyDrive/it/fpt/work/code/MotorSense}
+CACHE=${CACHE-/content/drive/MyDrive/it/fpt/data/venvs}   # empty: build only, no env tarball
+case "$REPO $CACHE" in
+  */content/drive/*) findmnt /content/drive >/dev/null || { echo "Google Drive is not mounted at /content/drive" >&2; exit 1; } ;;
+esac
 NAME=motorsense
 ROOT=/content/venvs
 VENV=$ROOT/$NAME
-TORCH_HOME_DRIVE=/content/drive/MyDrive/it/fpt/data/torch_hub
+TORCH_HOME_DRIVE=${TORCH_HOME_DIR:-/content/drive/MyDrive/it/fpt/data/torch_hub}
 export UV_PYTHON_INSTALL_DIR=$ROOT/.python-$NAME   # per-env: never clobbers other cached envs
 REQ=$REPO/colab/requirements.txt
 HASH=$(sha256sum "$REQ" | cut -c1-16)
 TAR=$CACHE/$NAME-$HASH.tar.gz
 
 command -v uv >/dev/null || pip install -q uv
-mkdir -p "$ROOT" "$CACHE" "$TORCH_HOME_DRIVE"
+mkdir -p "$ROOT" "$TORCH_HOME_DRIVE" ${CACHE:+"$CACHE"}
 
 activate_hook() {  # make `source .../activate` also set TORCH_HOME
   grep -q TORCH_HOME "$VENV/bin/activate" || echo "export TORCH_HOME=$TORCH_HOME_DRIVE" >> "$VENV/bin/activate"
@@ -38,7 +40,7 @@ if [ "${1:-}" != "--rebuild" ]; then
   if [ -f "$ROOT/.hash-$NAME" ] && [ "$(cat "$ROOT/.hash-$NAME")" = "$HASH" ] && check 2>/dev/null; then
     echo "Env already present on this VM."; exit 0
   fi
-  if [ -f "$TAR" ]; then
+  if [ -n "$CACHE" ] && [ -f "$TAR" ]; then
     echo "Restoring env from $TAR ..."
     rm -rf "$VENV" "$UV_PYTHON_INSTALL_DIR"
     tar -I pigz -xf "$TAR" -C "$ROOT"
@@ -67,6 +69,7 @@ torchvision.models.resnet50(weights="IMAGENET1K_V2")
 print("baseline weights cached")
 EOF
 
+[ -z "$CACHE" ] && { echo "Activate with: source $VENV/bin/activate"; exit 0; }
 echo "Saving env to $TAR ..."
 tar -I pigz -cf "$TAR.part" -C "$ROOT" "$NAME" ".python-$NAME"
 mv "$TAR.part" "$TAR"

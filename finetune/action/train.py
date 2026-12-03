@@ -30,6 +30,15 @@ from torch.utils.data import DataLoader
 from dataset import MotorSenseActions, collate
 from models import ActionClassifier
 
+# Mixed precision: bf16 as in the paper (Ampere+). MS_AMP=fp16 for GPUs without bf16 (T4/P100; adds a GradScaler),
+# MS_AMP=fp32 to disable autocast.
+AMP = os.environ.get("MS_AMP", "bf16")
+AMP_DTYPE = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[AMP]
+
+
+def autocast():
+    return torch.autocast("cuda", dtype=AMP_DTYPE, enabled=AMP != "fp32")
+
 
 def parse():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -101,7 +110,7 @@ def evaluate(model, loader, device, num_nouns):
     vl, nl, vt, nt, idx = [], [], [], [], []
     for batch in loader:
         batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with autocast():
             v, n = model(batch["video"])
         vl.append(v.float().cpu()); nl.append(n.float().cpu())
         vt.append(batch["verb"].cpu()); nt.append(batch["noun"].cpu()); idx.append(batch["index"].cpu())
@@ -147,6 +156,7 @@ def main():
 
     opt = torch.optim.AdamW(model.param_groups(args.lr_video, args.lr_head, args.weight_decay, args.layer_decay),
                             betas=(0.9, args.beta2))
+    scaler = torch.amp.GradScaler("cuda", enabled=AMP == "fp16")
     for g in opt.param_groups:
         g["base_lr"] = g["lr"]
     batches_per_epoch = len(train_dl) if not args.max_steps else min(args.max_steps, len(train_dl))
@@ -179,18 +189,20 @@ def main():
                 break  # drop an incomplete accumulation group at the end of the epoch
             set_lr(step)
             batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with autocast():
                 v, n = model(batch["video"])
             loss = (F.cross_entropy(v.float(), batch["verb"], label_smoothing=args.label_smoothing)
                     + F.cross_entropy(n.float(), batch["noun"], label_smoothing=args.label_smoothing))
             if first:
                 opt.zero_grad(set_to_none=True)
-            (loss / args.accum).backward()
+            scaler.scale(loss / args.accum).backward()
             run_loss += loss.item() / args.accum
             if not last:
                 continue
+            scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], args.clip)
-            opt.step()
+            scaler.step(opt)
+            scaler.update()
             step += 1
             if i % 50 == 0:
                 print(f"ep {epoch} it {i}/{batches_per_epoch} loss {loss.item():.3f}", flush=True)

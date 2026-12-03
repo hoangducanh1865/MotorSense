@@ -46,6 +46,15 @@ from torchvision.models import ResNet50_Weights, resnet50
 
 from dataset import HANDS, NUM_VERTICES, HandCrops
 
+# Mixed precision: bf16 as in the paper (Ampere+). MS_AMP=fp16 for GPUs without bf16 (T4/P100; adds a GradScaler),
+# MS_AMP=fp32 to disable autocast.
+AMP = os.environ.get("MS_AMP", "bf16")
+AMP_DTYPE = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[AMP]
+
+
+def autocast():
+    return torch.autocast("cuda", dtype=AMP_DTYPE, enabled=AMP != "fp32")
+
 THRESHOLDS = (0.3, 0.4, 0.5, 0.6, 0.7)
 
 
@@ -220,7 +229,7 @@ def evaluate_binary(model, dl, device):
     scores, labels, keys, loss_sum, n = [], [], [], 0.0, 0
     for b in dl:
         x, y = b["image"].to(device, non_blocking=True), contact_label(b["target"].to(device))
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with autocast():
             logits = model(x)
         loss_sum += bce(logits, y).item() * x.size(0); n += x.size(0)
         scores.append(torch.sigmoid(logits.float())[:, 0].cpu()); labels.append(y[:, 0].bool().cpu()); keys += list(b["key"])
@@ -244,7 +253,7 @@ def evaluate(model, dl, device, prior=None):
     keys, probs_out = [], []
     for b in dl:
         x, y, side = b["image"].to(device, non_blocking=True), b["target"].to(device), b["side"].to(device)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with autocast():
             logits = model(x)
         loss_sum += bce(logits, y).item() * x.size(0); n += x.size(0)
         ps, ys = torch.sigmoid(logits.float()), y.bool()
@@ -329,6 +338,7 @@ def main():
         groups = [{"params": list(model.backbone.parameters()), "lr": args.lr_backbone},
                   {"params": list(model.head.parameters()), "lr": args.lr_head}]
     opt = torch.optim.AdamW(groups, weight_decay=args.weight_decay)
+    scaler = torch.amp.GradScaler("cuda", enabled=AMP == "fp16")
     for g in opt.param_groups:
         g["base_lr"] = g["lr"]
     steps_per_epoch = len(train_dl) if not args.max_steps else min(args.max_steps, len(train_dl))
@@ -362,13 +372,15 @@ def main():
             x, y = b["image"].to(device, non_blocking=True), b["target"].to(device)
             if binary:
                 y = contact_label(y)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with autocast():
                 logits = model(x)
                 loss = bce(logits, y)
             opt.zero_grad(set_to_none=True)
-            loss.backward()
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            scaler.step(opt)
+            scaler.update()
             run_loss += loss.item(); step += 1
             with torch.no_grad():  # running IoU (binary: accuracy) on the augmented training batches, threshold 0.5
                 yb = y.bool(); keep = yb.any(-1) if not binary else torch.ones_like(yb[:, 0])
