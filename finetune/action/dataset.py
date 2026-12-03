@@ -80,8 +80,9 @@ class MotorSenseActions(Dataset):
         frames_dir = self.root / r.video_id / "frames"
         ids = [self.frame_index(r.video_id, t) for t in ts]
         raw = [read_file(str(frames_dir / f"frame_{f:06d}.jpg")) for f in ids]
-        if self.gpu_decode:
-            return {"jpeg": raw, "verb": int(r.verb_class), "noun": int(r.noun_class), "index": i}
+        if self.gpu_decode:  # one packed byte tensor per clip (many small tensors exhaust worker file descriptors)
+            return {"jpeg": torch.cat(raw), "jpeg_len": torch.tensor([len(x) for x in raw]),
+                    "verb": int(r.verb_class), "noun": int(r.noun_class), "index": i}
         video = torch.stack([decode_jpeg(x) for x in raw])
         return {"video": self.tf(video), "verb": int(r.verb_class), "noun": int(r.noun_class), "index": i}
 
@@ -89,7 +90,8 @@ class MotorSenseActions(Dataset):
 def collate(batch):
     out = {k: torch.tensor([b[k] for b in batch]) for k in ("verb", "noun", "index")}
     if "jpeg" in batch[0]:
-        out["jpeg"] = [b["jpeg"] for b in batch]
+        out["jpeg"] = torch.cat([b["jpeg"] for b in batch])
+        out["jpeg_len"] = torch.stack([b["jpeg_len"] for b in batch])  # [B, T]
     else:
         out["video"] = torch.stack([b["video"] for b in batch])
     return out
@@ -97,9 +99,9 @@ def collate(batch):
 
 def to_device(batch, device, tf):
     """Move a collated batch to the device; with GPU decoding, decode the JPEGs there and apply tf per clip."""
-    out = {k: v.to(device, non_blocking=True) for k, v in batch.items() if torch.is_tensor(v)}
+    out = {k: v.to(device, non_blocking=True) for k, v in batch.items() if not k.startswith("jpeg")}
     if "jpeg" in batch:
-        T = len(batch["jpeg"][0])
-        frames = decode_jpeg([x for clip in batch["jpeg"] for x in clip], device=device)
-        out["video"] = torch.stack([tf(torch.stack(frames[i * T:(i + 1) * T])) for i in range(len(batch["jpeg"]))])
+        B, T = batch["jpeg_len"].shape
+        frames = decode_jpeg(list(torch.split(batch["jpeg"], batch["jpeg_len"].flatten().tolist())), device=device)
+        out["video"] = torch.stack([tf(torch.stack(frames[i * T:(i + 1) * T])) for i in range(B)])
     return out
