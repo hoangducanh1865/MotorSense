@@ -27,7 +27,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from dataset import MotorSenseActions, collate
+from dataset import MotorSenseActions, collate, to_device
 from models import ActionClassifier
 
 # Mixed precision: bf16 as in the paper (Ampere+). MS_AMP=fp16 for GPUs without bf16 (T4/P100; adds a GradScaler),
@@ -109,7 +109,7 @@ def evaluate(model, loader, device, num_nouns):
     model.eval()
     vl, nl, vt, nt, idx = [], [], [], [], []
     for batch in loader:
-        batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+        batch = to_device(batch, device, loader.dataset.tf)
         with autocast():
             v, n = model(batch["video"])
         vl.append(v.float().cpu()); nl.append(n.float().cpu())
@@ -188,7 +188,7 @@ def main():
             if not last and i + 1 >= (batches_per_epoch // args.accum) * args.accum:
                 break  # drop an incomplete accumulation group at the end of the epoch
             set_lr(step)
-            batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+            batch = to_device(batch, device, train_dl.dataset.tf)
             with autocast():
                 v, n = model(batch["video"])
             loss = (F.cross_entropy(v.float(), batch["verb"], label_smoothing=args.label_smoothing)

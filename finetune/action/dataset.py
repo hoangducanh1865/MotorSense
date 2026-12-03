@@ -9,6 +9,7 @@ position in training, centred in validation), and num_frames frames are taken at
 """
 from __future__ import annotations
 
+import os
 import random
 from pathlib import Path
 
@@ -35,6 +36,9 @@ class MotorSenseActions(Dataset):
         self.fps, self.num_video_frames = info.fps.to_dict(), info.num_frames.to_dict()
         self.train, self.num_frames = train, num_frames
         self.min_w, self.max_w = min_window_sec, max_window_sec
+        # MS_GPU_DECODE=1: workers only read the JPEG bytes; decode + self.tf run on the GPU (gpu_video), for VMs
+        # with few CPUs. Same frames and transforms as the CPU path.
+        self.gpu_decode = os.environ.get("MS_GPU_DECODE") == "1"
         self.win_jitter, self.frame_jitter = win_jitter, frame_jitter and train
         if train:
             # One crop / jitter for the whole clip (v2 shares parameters across the T dim). No horizontal flip:
@@ -75,11 +79,27 @@ class MotorSenseActions(Dataset):
             ts = np.clip(ts + np.random.uniform(-0.5, 0.5, len(ts)) * (t1 - t0) / (self.num_frames - 1), t0, t1)
         frames_dir = self.root / r.video_id / "frames"
         ids = [self.frame_index(r.video_id, t) for t in ts]
-        video = torch.stack([decode_jpeg(read_file(str(frames_dir / f"frame_{f:06d}.jpg"))) for f in ids])
+        raw = [read_file(str(frames_dir / f"frame_{f:06d}.jpg")) for f in ids]
+        if self.gpu_decode:
+            return {"jpeg": raw, "verb": int(r.verb_class), "noun": int(r.noun_class), "index": i}
+        video = torch.stack([decode_jpeg(x) for x in raw])
         return {"video": self.tf(video), "verb": int(r.verb_class), "noun": int(r.noun_class), "index": i}
 
 
 def collate(batch):
     out = {k: torch.tensor([b[k] for b in batch]) for k in ("verb", "noun", "index")}
-    out["video"] = torch.stack([b["video"] for b in batch])
+    if "jpeg" in batch[0]:
+        out["jpeg"] = [b["jpeg"] for b in batch]
+    else:
+        out["video"] = torch.stack([b["video"] for b in batch])
+    return out
+
+
+def to_device(batch, device, tf):
+    """Move a collated batch to the device; with GPU decoding, decode the JPEGs there and apply tf per clip."""
+    out = {k: v.to(device, non_blocking=True) for k, v in batch.items() if torch.is_tensor(v)}
+    if "jpeg" in batch:
+        T = len(batch["jpeg"][0])
+        frames = decode_jpeg([x for clip in batch["jpeg"] for x in clip], device=device)
+        out["video"] = torch.stack([tf(torch.stack(frames[i * T:(i + 1) * T])) for i in range(len(batch["jpeg"]))])
     return out
