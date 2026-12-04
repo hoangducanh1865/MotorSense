@@ -195,16 +195,33 @@ def main():
                     + F.cross_entropy(n.float(), batch["noun"], label_smoothing=args.label_smoothing))
             if first:
                 opt.zero_grad(set_to_none=True)
-            scaler.scale(loss / args.accum).backward()
-            run_loss += loss.item() / args.accum
+                skip_group = False
+            if not torch.isfinite(loss):  # bad clip: drop this accumulation group instead of poisoning the weights
+                print(f"[nan] ep {epoch} it {i}: non-finite loss, skipping step", flush=True)
+                skip_group = True
+            else:
+                scaler.scale(loss / args.accum).backward()
+                run_loss += loss.item() / args.accum
             if not last:
                 continue
             scaler.unscale_(opt)
+            bad = [n for n, p in model.named_parameters() if p.grad is not None and not torch.isfinite(p.grad).all()]
+            if bad and AMP != "fp16":  # fp16: GradScaler skips the step itself
+                print(f"[nan] ep {epoch} it {i}: non-finite grads in {len(bad)} tensors, e.g. {bad[:3]}; skipping step", flush=True)
+                skip_group = True
+            if skip_group:
+                opt.zero_grad(set_to_none=True)
+                scaler.update()
+                step += 1
+                continue
             torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], args.clip)
             scaler.step(opt)
             scaler.update()
             step += 1
-            if i % 50 == 0:
+            bad = [n for n, p in model.named_parameters() if p.requires_grad and not torch.isfinite(p).all()]
+            if bad:
+                raise RuntimeError(f"ep {epoch} it {i}: parameters became non-finite after the step: {bad[:5]}")
+            if i % 50 < args.accum:
                 print(f"ep {epoch} it {i}/{batches_per_epoch} loss {loss.item():.3f}", flush=True)
         m, preds = evaluate(model, val_dl, device, num_nouns)
         rec = dict(epoch=epoch, train_loss=run_loss / max(1, steps_per_epoch), sec=round(time.time() - t0), **m)
