@@ -9,7 +9,7 @@
 set -euo pipefail
 findmnt /content/drive >/dev/null || { echo "Google Drive is not mounted at /content/drive" >&2; exit 1; }
 
-SRC=/content/drive/MyDrive/it/fpt/work/data/datasets/motorsense
+SRC=/content/drive/MyDrive/it/fpt/work/data/datasets/motorsense_finetune_frames
 DST=${1:-/content/data/motorsense}
 MAX=${2:-0}
 mkdir -p "$DST/recordings"

@@ -11,7 +11,7 @@ to a local tar, then copy that tar to Drive at a throttled rate (Colab's Drive m
 accepts writes; unthrottled, the local upload queue fills the disk and is lost if the VM dies).
 
 Output:  <data_root>/recordings/<rec>/frames_finetune.tar   (+ frames_finetune.json: list of frame ids, sizes)
-Usage:   python colab/prepare_frames.py --data_root /content/drive/MyDrive/it/fpt/work/data/datasets/motorsense
+Usage:   python colab/prepare_frames.py --data_root /content/drive/MyDrive/it/fpt/work/data/datasets/motorsense_finetune_frames
          (parallel: run with --shard 0/3, 1/3, 2/3 and split --drive_mib_s between them)
 """
 
