@@ -54,7 +54,11 @@ def needed(root: Path, task: str) -> dict[str, set[int]]:
 
 def fetch_rec(rec: str, want: set[int], dest: Path, tmp: Path, task: str) -> str:
     out = dest / "recordings" / rec
-    if (out / ".frames_done").exists():
+    # one marker per task: contact and actions need different frame subsets of the same recording
+    done = out / (".frames_done" if task == "contact" else f".frames_done_{task}")
+    if done.exists() or all((out / "frames" / f"frame_{f:06d}.jpg").exists() for f in want):
+        done.parent.mkdir(parents=True, exist_ok=True)
+        done.touch()
         return f"{rec}: done already"
     t0 = time.time()
     if task in ("contact", "all"):
@@ -77,7 +81,7 @@ def fetch_rec(rec: str, want: set[int], dest: Path, tmp: Path, task: str) -> str
     shutil.rmtree(work)
     if kept < len(want):
         raise RuntimeError(f"{rec}: only {kept} of {len(want)} needed frames in frames.tar")
-    (out / ".frames_done").touch()
+    done.touch()
     return f"{rec}: {kept} frames | download {t_dl:.0f}s, total {time.time() - t0:.0f}s"
 
 
