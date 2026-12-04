@@ -85,12 +85,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dest", required=True, type=Path)
     ap.add_argument("--ckpt_dir", required=True, type=Path)
-    ap.add_argument("--tmp", type=Path, default=None, help="download scratch (default <dest>/../ms_tmp)")
+    ap.add_argument("--tmp", type=Path, default=None, help="download scratch (default <dest>/../ms_tmp_<dest name>)")
     ap.add_argument("--task", default="contact", choices=["contact", "actions", "all"])
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--recordings", nargs="*")
     args = ap.parse_args()
-    tmp = args.tmp or args.dest.parent / "ms_tmp"
+    tmp = args.tmp or args.dest.parent / f"ms_tmp_{args.dest.name}"  # per dest: concurrent fetches must not share it
     args.dest.mkdir(parents=True, exist_ok=True)
     args.ckpt_dir.mkdir(parents=True, exist_ok=True)
     snapshot_download(REPO_ID, repo_type="dataset", local_dir=args.dest, allow_patterns=["annotations/*", "metadata/*"])
