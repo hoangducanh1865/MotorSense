@@ -22,7 +22,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import requests
+import urllib.request
 from huggingface_hub import hf_hub_download, hf_hub_url, snapshot_download
 from huggingface_hub.utils import build_hf_headers
 
@@ -72,10 +72,9 @@ def fetch_rec(rec: str, want: set[int], dest: Path, tmp: Path, task: str) -> str
     for attempt in range(4):
         kept = 0
         try:
-            with requests.get(url, headers=build_hf_headers(), stream=True, timeout=120) as r:
-                r.raise_for_status()
-                r.raw.decode_content = True
-                with tarfile.open(fileobj=r.raw, mode="r|") as tin:
+            req = urllib.request.Request(url, headers=build_hf_headers())
+            with urllib.request.urlopen(req, timeout=120) as r:  # follows the redirect to the CDN
+                with tarfile.open(fileobj=r, mode="r|") as tin:
                     for m in tin:
                         name = Path(m.name)
                         if ".." in name.parts or not m.isfile() or name.suffix != ".jpg" or not name.stem.startswith("frame_"):
